@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -32,7 +33,15 @@ def fit_channel_normalizer(
     total_records = 0
 
     for row in train_rows:
-        signal = read_six_axis_record(root / str(row["file_path"]))
+        source_path = root / str(row["file_path"])
+        expected_hash = str(row.get("sha256", ""))
+        if expected_hash:
+            actual_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+            if actual_hash != expected_hash:
+                raise DataPreparationError(
+                    "Source file changed after metadata extraction: {}".format(row["file_path"])
+                )
+        signal = read_six_axis_record(source_path)
         expected_length = int(row["valid_length"])
         if len(signal) != expected_length:
             raise DataPreparationError(
@@ -160,8 +169,14 @@ class SequenceDataset:
         self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.normalizer = json.loads(normalizer_path.read_text(encoding="utf-8"))
         self.target_length = int(self.manifest["sequence"]["model_input_length"])
+        if self.normalizer.get("fit_split") != "train":
+            raise DataPreparationError("Normalization statistics must be fitted on Train only")
         self.mean = np.asarray(self.normalizer["mean"], dtype=np.float32)
         self.std = np.asarray(self.normalizer["std"], dtype=np.float32)
+        if self.mean.shape != (6,) or self.std.shape != (6,):
+            raise DataPreparationError("Expected six-channel normalization statistics")
+        if self.target_length % 16 != 0:
+            raise DataPreparationError("Manifest model_input_length must be divisible by 16")
         self.subject_ids = list(self.manifest["dataset"]["subject_ids"])
         self.character_ids = list(self.manifest["dataset"]["character_ids"])
         self.subject_to_index = {
@@ -193,7 +208,15 @@ class SequenceDataset:
 
     def _load_item(self, index: int) -> dict[str, Any]:
         row = self.rows[index]
-        signal = read_six_axis_record(self.data_root / row["file_path"])
+        source_path = self.data_root / row["file_path"]
+        expected_hash = str(row.get("sha256", ""))
+        if expected_hash:
+            actual_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+            if actual_hash != expected_hash:
+                raise DataPreparationError(
+                    "Source file changed after metadata extraction: {}".format(row["file_path"])
+                )
+        signal = read_six_axis_record(source_path)
         valid_length = int(row["valid_length"])
         if len(signal) != valid_length:
             raise DataPreparationError(
