@@ -157,7 +157,13 @@ class VariableLengthDatasetPrimitiveTests(unittest.TestCase):
         self.assertEqual(padded.shape, (6, 16))
         self.assertEqual(mask.shape, (16,))
         self.assertEqual(int(mask.sum()), 2)
-        np.testing.assert_allclose(padded[:, 2:], np.full((6, 14), -1.0))
+        # A raw zero becomes -mean/std after per-channel z-score normalization.
+        # The expected padding value is different for each of the six axes.
+        expected_normalized_zero = (-mean / std)[:, None]
+        np.testing.assert_allclose(
+            padded[:, 2:],
+            np.broadcast_to(expected_normalized_zero, (6, 14)),
+        )
         recovered_padding = padded[:, 2:] * std[:, None] + mean[:, None]
         np.testing.assert_allclose(recovered_padding, np.zeros((6, 14)))
 
