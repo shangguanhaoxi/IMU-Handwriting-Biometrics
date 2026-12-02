@@ -26,6 +26,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from .batching import LengthBucketBatchSampler, collate_variable_length
 from .dataset import SequenceDataset
 from .joint_model import JointLoRAModel
 from .lora import (
@@ -481,21 +482,31 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("prepared input length must be at least 16")
 
         pin_memory = device.type == "cuda"
-        train_loader = DataLoader(
+        train_batch_sampler = LengthBucketBatchSampler(
             train_dataset,
             batch_size=args.batch_size,
             shuffle=True,
-            num_workers=args.num_workers,
-            pin_memory=pin_memory,
-            drop_last=False,
+            seed=args.seed,
         )
-        dev_loader = DataLoader(
+        dev_batch_sampler = LengthBucketBatchSampler(
             dev_dataset,
             batch_size=args.batch_size,
             shuffle=False,
+            seed=args.seed,
+        )
+        train_loader = DataLoader(
+            train_dataset,
+            batch_sampler=train_batch_sampler,
             num_workers=args.num_workers,
             pin_memory=pin_memory,
-            drop_last=False,
+            collate_fn=collate_variable_length,
+        )
+        dev_loader = DataLoader(
+            dev_dataset,
+            batch_sampler=dev_batch_sampler,
+            num_workers=args.num_workers,
+            pin_memory=pin_memory,
+            collate_fn=collate_variable_length,
         )
         if len(train_loader) == 0 or len(dev_loader) == 0:
             raise RuntimeError("Train and Dev loaders must both contain batches")
@@ -571,6 +582,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "patience": int(args.patience),
             "batch_size": int(args.batch_size),
             "num_workers": int(args.num_workers),
+            "batching": {
+                "sampler": "length_bucketed",
+                "batch_padding": "dynamic right padding to batch maximum rounded up to 16",
+                "bucket_multiplier": 20,
+            },
             "input_length": input_length,
             "latent_length": input_length // 4,
             "latent_channels": 48,
@@ -643,7 +659,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("========== Joint LoRA fine-tuning ==========")
         print("device:", device)
         print("records: train={}, dev={}".format(len(train_dataset), len(dev_dataset)))
-        print("input/latent length: {}/{}".format(input_length, input_length // 4))
+        print("maximum input/latent length: {}/{}".format(input_length, input_length // 4))
+        print("batching: length-bucketed with per-batch padding rounded to 16")
         print(
             "LoRA modules: VAE={}, Flow={}".format(
                 vae_report.adapter_count, flow_report.adapter_count
