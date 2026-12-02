@@ -243,11 +243,19 @@ def compute_joint_losses(
     }
 
 
-def _mean_metrics(values: list[dict[str, float]]) -> dict[str, float]:
+def _mean_metrics(
+    values: list[tuple[int, dict[str, float]]]
+) -> dict[str, float]:
     if not values:
         raise RuntimeError("a data loader produced no batches")
-    keys = values[0].keys()
-    return {key: float(np.mean([item[key] for item in values])) for key in keys}
+    total_samples = sum(count for count, _ in values)
+    if total_samples <= 0:
+        raise RuntimeError("a data loader produced no samples")
+    keys = values[0][1].keys()
+    return {
+        key: float(sum(count * item[key] for count, item in values) / total_samples)
+        for key in keys
+    }
 
 
 def _run_epoch(
@@ -271,7 +279,7 @@ def _run_epoch(
         generator = torch.Generator(device=device)
         generator.manual_seed(int(validation_seed))
 
-    metrics: list[dict[str, float]] = []
+    metrics: list[tuple[int, dict[str, float]]] = []
     context = torch.enable_grad() if training else torch.no_grad()
     with context:
         for batch in loader:
@@ -299,10 +307,13 @@ def _run_epoch(
                 optimizer.step()
 
             metrics.append(
-                {
-                    key: float(value.detach().cpu())
-                    for key, value in losses.items()
-                }
+                (
+                    int(x_batch_size := batch["signal"].shape[0]),
+                    {
+                        key: float(value.detach().cpu())
+                        for key, value in losses.items()
+                    },
+                )
             )
     return _mean_metrics(metrics)
 
