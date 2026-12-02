@@ -375,6 +375,23 @@ def split_pairs(
     counts = allocate_split_counts(
         len(pair_list), train_fraction, dev_fraction, test_fraction
     )
+    if min_train_pairs_per_subject < 1 or min_train_subjects_per_character < 1:
+        raise DataPreparationError(
+            "Train coverage constraints must be positive so every subject and character appears in Train"
+        )
+    if max_attempts < 1:
+        raise DataPreparationError("max_attempts must be positive")
+    minimum_train_edges = max(
+        int(min_train_pairs_per_subject) * len(subjects),
+        int(min_train_subjects_per_character) * len(characters),
+    )
+    if counts["train"] < minimum_train_edges:
+        raise DataPreparationError(
+            "Train split has {} pairs, but the requested coverage requires at least {}. "
+            "Increase train_fraction or reduce the coverage constraints.".format(
+                counts["train"], minimum_train_edges
+            )
+        )
     rng = np.random.default_rng(int(seed))
     for attempt in range(1, int(max_attempts) + 1):
         permutation = rng.permutation(len(pair_list))
@@ -468,7 +485,13 @@ def fit_additive_length_model(
             design[index, offset + character_effect_ids.index(character)] = 1.0
         target[index] = math.log1p(int(row["valid_length"]))
 
-    coefficients, _, _, _ = np.linalg.lstsq(design, target, rcond=None)
+    coefficients, _, rank, _ = np.linalg.lstsq(design, target, rcond=None)
+    if int(rank) < feature_count:
+        raise DataPreparationError(
+            "Train subject-character graph is insufficient to identify the additive "
+            "length effects (design rank {} < {}). Check pair coverage or use a "
+            "simpler length baseline.".format(int(rank), feature_count)
+        )
     residuals = target - design @ coefficients
 
     return {
