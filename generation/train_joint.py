@@ -16,7 +16,6 @@ import argparse
 import csv
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import random
@@ -25,7 +24,6 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import torch
-from torch import nn
 from torch.utils.data import DataLoader
 
 from .dataset import SequenceDataset
@@ -365,7 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", default="generation/outputs/joint_lora")
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--patience", type=int, default=15)
-    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--lora-rank", type=int, default=4)
     parser.add_argument("--lora-alpha", type=float, default=8.0)
@@ -383,6 +381,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="allow replacing existing joint-LoRA outputs in output-dir",
+    )
     return parser
 
 
@@ -394,11 +397,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("epochs, patience, and batch-size must be positive")
         if args.num_workers < 0:
             raise ValueError("num-workers must be non-negative")
+        for name in ("vae_lr", "flow_lr", "embedding_lr", "lora_alpha"):
+            if float(getattr(args, name)) <= 0:
+                raise ValueError("{} must be positive".format(name))
         for name in (
-            "vae_lr",
-            "flow_lr",
-            "embedding_lr",
-            "lora_alpha",
             "beta",
             "l1_weight",
             "l2_weight",
@@ -407,8 +409,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         ):
             if float(getattr(args, name)) < 0:
                 raise ValueError("{} must be non-negative".format(name))
+        if args.vae_loss_weight <= 0 or args.flow_loss_weight <= 0:
+            raise ValueError("both VAE and Flow loss weights must be positive")
+        if args.l1_weight + args.l2_weight <= 0:
+            raise ValueError("at least one reconstruction weight must be positive")
         if args.lora_rank <= 0 or args.grad_clip < 0 or args.weight_decay < 0:
             raise ValueError("invalid LoRA rank, gradient clip, or weight decay")
+        if not 0.0 <= args.lora_dropout < 1.0:
+            raise ValueError("lora-dropout must lie in [0, 1)")
 
         try:
             from lrf_imu.checkpoints import load_flow_checkpoint, load_vae_checkpoint
@@ -611,6 +619,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
 
         output_dir = Path(args.output_dir).expanduser().resolve()
+        expected_outputs = (
+            "train_config.json",
+            "best_joint_lora.pt",
+            "last_joint_lora.pt",
+            "history.csv",
+            "train_summary.json",
+        )
+        existing_outputs = [
+            name for name in expected_outputs if (output_dir / name).exists()
+        ]
+        if existing_outputs and not args.overwrite:
+            raise FileExistsError(
+                "joint-LoRA output files already exist: {}. Use --overwrite only "
+                "after deciding to replace this experiment.".format(existing_outputs)
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "train_config.json").write_text(
             json.dumps(config, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
