@@ -22,6 +22,7 @@ from generation.dataset import (
     fit_channel_normalizer,
     normalize_and_pad,
 )
+from generation.prepare_data import prepare
 
 
 class CharacterFilenameTests(unittest.TestCase):
@@ -341,6 +342,80 @@ class SequenceDatasetTests(unittest.TestCase):
                     metadata_dir=metadata_dir,
                     split="train",
                 )
+
+
+
+
+class PrepareIntegrationTests(unittest.TestCase):
+    def test_prepare_writes_pair_split_length_model_and_train_normalizer(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data_root = root / "excel"
+            output_dir = root / "generation_data"
+            subjects = ["A", "F", "lrx", "sg"]
+            characters = ["一", "人", "入", "口", "山", "水", "心", "明", "好", "林"]
+
+            for subject_index, subject in enumerate(subjects):
+                subject_dir = data_root / subject
+                subject_dir.mkdir(parents=True)
+                for character_index, character in enumerate(characters):
+                    values = np.full(
+                        (8, 6),
+                        fill_value=float(subject_index * 10 + character_index + 1),
+                        dtype=np.float32,
+                    )
+                    pd.DataFrame(values).to_excel(
+                        subject_dir / (character + ".xlsx"),
+                        header=False,
+                        index=False,
+                    )
+
+            character_config = root / "imu_split_config.json"
+            character_config.write_text(
+                json.dumps(
+                    {
+                        "train_characters": characters[:6],
+                        "val_characters": characters[6:8],
+                        "test_characters": characters[8:],
+                        "active_subjects": subjects,
+                        "retired_duplicate_subjects": {},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            report = prepare(
+                data_path=data_root,
+                character_config_path=character_config,
+                output_dir=output_dir,
+                seed=42,
+                train_fraction=0.70,
+                dev_fraction=0.10,
+                test_fraction=0.20,
+                min_train_pairs_per_subject=4,
+                min_train_subjects_per_character=2,
+            )
+
+            self.assertEqual(report["valid_records"], 40)
+            self.assertEqual(report["unique_pairs"], 40)
+            self.assertEqual(report["pair_counts"], {"train": 28, "dev": 4, "test": 8})
+            self.assertEqual(report["model_input_length"], 16)
+            self.assertTrue((output_dir / "sequence_lengths.csv").is_file())
+            self.assertTrue((output_dir / "generation_split.json").is_file())
+            self.assertTrue((output_dir / "length_model_train.json").is_file())
+            self.assertTrue((output_dir / "normalization.json").is_file())
+
+            split = json.loads((output_dir / "generation_split.json").read_text())
+            normalizer = json.loads((output_dir / "normalization.json").read_text())
+            manifest = json.loads((output_dir / "dataset_manifest.json").read_text())
+            self.assertEqual(split["pair_counts"], {"train": 28, "dev": 4, "test": 8})
+            self.assertEqual(normalizer["fit_split"], "train")
+            self.assertEqual(manifest["sequence"]["input_length_multiple"], 16)
+            self.assertFalse(any(output_dir.glob("*.npy")))
+            self.assertFalse(any(output_dir.glob("*.npz")))
 
 
 if __name__ == "__main__":
