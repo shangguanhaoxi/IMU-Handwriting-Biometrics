@@ -308,7 +308,7 @@ def _run_epoch(
 
             metrics.append(
                 (
-                    int(x_batch_size := batch["signal"].shape[0]),
+                    int(batch["signal"].shape[0]),
                     {
                         key: float(value.detach().cpu())
                         for key, value in losses.items()
