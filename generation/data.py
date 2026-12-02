@@ -224,11 +224,12 @@ def _extract_time_signal(
 def read_six_axis_record(
     file_path: str | Path, *, fallback_sample_rate: float = 100.0
 ) -> np.ndarray:
-    """Read one record as [time, 6] float32 without resampling or gravity correction.
+    """Read one record as [time, 6] float32 without gravity correction or time warping.
 
-    XLSX: the first six numeric columns are interpreted as ax, ay, az, gx, gy, gz.
-    Legacy XLS: accelerometer and gyroscope sheets are aligned by their timestamps,
-    following the existing OMC reader's sheet-selection convention.
+    XLSX: the first six numeric columns are interpreted as ax, ay, az, gx, gy, gz,
+    with source row order and row count preserved after numeric-row cleanup.
+    Legacy XLS: accelerometer and gyroscope sheets are timestamp-aligned; gyro
+    values may be interpolated onto accelerometer timestamps for channel alignment.
 
     Zero-valued rows are retained. The Excel file's actual numeric row count is the
     effective sequence length; this function does not infer padding from zero values.
