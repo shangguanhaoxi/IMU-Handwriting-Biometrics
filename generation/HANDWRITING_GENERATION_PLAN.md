@@ -1,8 +1,8 @@
 # 六轴 IMU 手写动作生成：Subject–Character 组合泛化方案
 
-> **文档状态：研究设计草案，待研究者审核。**
+> **文档状态：研究者已审核；阶段一数据准备代码已提交，尚待 AutoDL 数据运行验证。**
 >
-> 本文定义生成任务、数据协议、变长序列处理、条件设计、预训练模型迁移和评价边界。它是后续代码开发的依据，不代表生成模型已经实现、训练或验证。
+> 本文定义生成任务、数据协议、变长序列处理、条件设计、预训练模型迁移和评价边界。它是后续代码开发的依据，不代表 VAE/Flow 模型已经实现、训练或验证。
 >
 > **更新时间：** 2026-12-02  
 > **项目：** IMU-Handwriting-Biometrics  
@@ -461,9 +461,13 @@ generation/
 │   └── train_config.yaml
 ├── data/
 │   ├── sequence_lengths.csv
-│   └── sequence_length_summary.csv
+│   ├── sequence_length_summary.csv
+│   ├── generation_split.json
+│   ├── length_model_train.json
+│   └── normalization.json
 ├── prepare_data.py
 ├── data.py
+├── dataset.py
 ├── model.py
 ├── train.py
 ├── sample.py
@@ -479,10 +483,10 @@ generation/
 
 研究者审核本方案后，再按以下顺序开发：
 
-1. **数据检查与统计：** 核对当前 AutoDL 数据读取逻辑、六轴顺序、有效行数和异常记录，生成一次性的长度 CSV。
-2. **组合级划分：** 建立生成专用 split，验证每个 Subject 和 Character 均在 Train 出现，且 Dev/Test 组合完全留出。
-3. **VAE 适配验证：** 检查统一长度与预训练 VAE 的输入/latent 几何兼容性，先验证真实手写序列重构。
-4. **变长 Dataset：** 实现统一长度补零、有效长度读取、Padding Mask 和 Train-only 归一化。
+1. **数据检查与统计：** 已实现独立 Excel 读取、有效点数统计、源文件 SHA-256 检查和一次性元数据导出；尚待在 AutoDL 原始数据上运行。
+2. **组合级划分：** 已实现完整 Subject–Character pair 留出、Train 覆盖约束和固定随机种子；尚待检查实际数据是否满足默认 70/10/20 划分约束。
+3. **变长 Dataset：** 已实现 Train-only 六通道归一化、原始零值对应的标准化 padding、时间 mask 和 latent mask；尚待在 AutoDL 验证真实数据加载。
+4. **VAE 适配验证：** 检查统一长度与预训练 VAE 的输入/latent 几何兼容性，先验证真实手写序列重构。
 5. **Flow 条件适配：** 在不破坏上游实现的前提下，引入 Subject Embedding 与 Character Embedding。
 6. **小规模跑通：** 先用少量组合完成训练、采样、反归一化、长度截断和结果保存。
 7. **完整评价：** 生成 Dev/Test 缺失组合，报告信号质量、因素一致性、长度误差和记忆化检查。
