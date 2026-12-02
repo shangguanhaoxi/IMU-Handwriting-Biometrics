@@ -136,7 +136,10 @@ The default checkpoint directory must contain vae.pt, flow.pt, and
 manifest.json. The trainer verifies both checkpoint hashes against the
 manifest, then uses the upstream strict checkpoint loaders. It reads the
 existing sequence_lengths.csv, dataset_manifest.json, and
-normalization.json; it does not rescan or rewrite the prepared data.
+normalization.json; it does not rescan or rewrite the prepared metadata.
+The original Excel recordings must still be accessible through --data-path:
+generation/data/ stores split/length/normalization metadata, not the raw IMU
+arrays, and the Dataset loads source recordings by their recorded relative paths.
 
 **Trainable parameters:**
 
