@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -94,8 +95,8 @@ def prepare(
         try:
             raw = path.read_bytes()
             signal = read_six_axis_record(path)
-            digest = __import__("hashlib").sha256(raw).hexdigest()
-            sample_id = __import__("hashlib").sha256(
+            digest = hashlib.sha256(raw).hexdigest()
+            sample_id = hashlib.sha256(
                 (relative_path + "\0" + digest).encode("utf-8")
             ).hexdigest()[:20]
             valid_rows.append(
@@ -150,6 +151,28 @@ def prepare(
 
     if not valid_rows:
         raise DataPreparationError("No valid Excel records remain after parsing")
+
+    valid_subjects = {row["subject_id"] for row in valid_rows}
+    expected_subjects = set(config.get("active_subjects", subjects))
+    if valid_subjects != expected_subjects:
+        raise DataPreparationError(
+            "Valid records no longer cover the configured subject set. "
+            "Missing={}, extra={}. Do not continue with a silently reduced cohort.".format(
+                sorted(expected_subjects - valid_subjects),
+                sorted(valid_subjects - expected_subjects),
+            )
+        )
+
+    valid_characters = {row["character_id"] for row in valid_rows}
+    expected_characters = set(config["_all_characters"])
+    if valid_characters != expected_characters:
+        raise DataPreparationError(
+            "Valid records do not cover the configured character inventory. "
+            "Missing={}, extra={}. Check skipped_records.csv and the source files.".format(
+                sorted(expected_characters - valid_characters),
+                sorted(valid_characters - expected_characters),
+            )
+        )
 
     pairs = sorted(
         {(row["subject_id"], row["character_id"]) for row in valid_rows}
