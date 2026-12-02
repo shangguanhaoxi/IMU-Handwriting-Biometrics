@@ -29,6 +29,7 @@ from .data import (
     split_pairs,
     summarize_lengths,
 )
+from .dataset import fit_channel_normalizer
 
 
 def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]], fieldnames: Sequence[str]) -> None:
@@ -70,6 +71,7 @@ def prepare(
         "sequence_length_summary.csv",
         "generation_split.json",
         "length_model_train.json",
+        "normalization.json",
         "dataset_manifest.json",
         "ignored_files.csv",
         "skipped_records.csv",
@@ -204,6 +206,7 @@ def prepare(
         valid_rows,
         max_length=model_input_length,
     )
+    normalizer = fit_channel_normalizer(valid_rows, data_root)
     summaries = summarize_lengths(valid_rows)
 
     _write_csv(
@@ -258,6 +261,7 @@ def prepare(
     }
     _write_json(out / "generation_split.json", split_payload)
     _write_json(out / "length_model_train.json", length_model)
+    _write_json(out / "normalization.json", normalizer)
 
     manifest = {
         "schema_version": 1,
@@ -294,11 +298,20 @@ def prepare(
             "skipped_record_count": len(skipped),
             "ignored_file_count": len(ignored),
         },
+        "normalization": {
+            "method": normalizer["method"],
+            "fit_split": normalizer["fit_split"],
+            "mean": normalizer["mean"],
+            "std": normalizer["std"],
+            "valid_point_count": normalizer["valid_point_count"],
+            "train_record_count": normalizer["train_record_count"],
+            "padding_value_in_normalized_space": normalizer["padding_normalized_value"],
+        },
         "leakage_controls": {
             "pair_split_disjoint": True,
             "all_subjects_and_characters_present_in_train": True,
             "length_model_fit_split": "train",
-            "normalization_statistics_fit_split": "to_be_fitted_on_train_only_during_model_training",
+            "normalization_statistics_fit_split": "train",
         },
         "provenance": {
             "character_inventory_source": Path(character_config_path).name,
