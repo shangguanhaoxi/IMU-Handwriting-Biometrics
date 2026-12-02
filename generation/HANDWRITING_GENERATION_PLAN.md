@@ -238,6 +238,7 @@ G_\theta(z_s,z_c,\epsilon),
 - 已核对当前 pinned upstream 实现：VAE 输入长度需为4的倍数；Flow U-Net 在 latent 时间轴上有两级 factor-2 下采样，因此 latent 长度需为4的倍数；组合后统一输入长度需为16的倍数；
 - 这只代表卷积结构的张量形状兼容，不代表在更长手写序列上的预训练分布迁移已经成功，仍需先做 VAE 重构验证；
 - 若当前统一长度与预训练模型不兼容，需要设计明确的结构适配或其他迁移方案；
+- checkpoint manifest 记录的上游代码 commit（`de48a2e4dc5d1de16b2adc77ff75eec65ba5b21a`）与仓库 submodule 固定 commit（`ba333680db97a7bfeaf3e3540274b53dfb9d99c7`）中的 `models/vae.py` 和 `models/flow.py` 文件内容 SHA-256 对应的 Git blob SHA 相同，当前 VAE/Flow 主干定义一致；
 - 保留上游 submodule、checkpoint 和原始配置，不直接修改上游代码来掩盖适配问题；
 - 上游四分类条件模块需要替换或扩展为 Subject + Character 条件。
 
