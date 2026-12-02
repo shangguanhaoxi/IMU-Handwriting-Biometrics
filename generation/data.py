@@ -374,14 +374,6 @@ def split_pairs(
     counts = allocate_split_counts(
         len(pair_list), train_fraction, dev_fraction, test_fraction
     )
-    if counts["train"] < max(
-        min_train_pairs_per_subject * len(subjects),
-        min_train_subjects_per_character * len(characters),
-    ) / max(1, min(len(subjects), len(characters))):
-        # This is only an inexpensive lower-bound warning; the exact constraints
-        # are checked against every candidate assignment below.
-        pass
-
     rng = np.random.default_rng(int(seed))
     for attempt in range(1, int(max_attempts) + 1):
         permutation = rng.permutation(len(pair_list))
