@@ -17,6 +17,7 @@ from generation.data import (
     split_pairs,
 )
 from generation.dataset import (
+    SequenceDataset,
     downsample_valid_mask,
     fit_channel_normalizer,
     normalize_and_pad,
@@ -193,6 +194,153 @@ class VariableLengthDatasetPrimitiveTests(unittest.TestCase):
             self.assertEqual(stats["valid_point_count"], 4)
             np.testing.assert_allclose(stats["mean"], np.full(6, 3.0))
             np.testing.assert_allclose(stats["std"], np.ones(6))
+
+
+
+
+class SequenceDatasetTests(unittest.TestCase):
+    def test_dataset_returns_signal_mask_and_latent_mask(self) -> None:
+        import csv
+        import hashlib
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data_root = root / "excel"
+            metadata_dir = root / "metadata"
+            subject_dir = data_root / "A"
+            subject_dir.mkdir(parents=True)
+            metadata_dir.mkdir(parents=True)
+
+            source = subject_dir / "一.xlsx"
+            signal = np.arange(18, dtype=np.float32).reshape(3, 6)
+            pd.DataFrame(signal).to_excel(source, header=False, index=False)
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+
+            manifest = {
+                "sequence": {"model_input_length": 16},
+                "dataset": {"subject_ids": ["A"], "character_ids": ["一"]},
+            }
+            normalizer = {
+                "fit_split": "train",
+                "mean": [0, 0, 0, 0, 0, 0],
+                "std": [1, 1, 1, 1, 1, 1],
+            }
+            (metadata_dir / "dataset_manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            (metadata_dir / "normalization.json").write_text(
+                json.dumps(normalizer), encoding="utf-8"
+            )
+            with (metadata_dir / "sequence_lengths.csv").open(
+                "w", encoding="utf-8", newline=""
+            ) as handle:
+                writer = csv.DictWriter(
+                    handle,
+                    fieldnames=[
+                        "sample_id",
+                        "subject_id",
+                        "character_id",
+                        "file_path",
+                        "valid_length",
+                        "sha256",
+                        "split",
+                    ],
+                )
+                writer.writeheader()
+                writer.writerow(
+                    {
+                        "sample_id": "sample-1",
+                        "subject_id": "A",
+                        "character_id": "一",
+                        "file_path": "A/一.xlsx",
+                        "valid_length": 3,
+                        "sha256": digest,
+                        "split": "train",
+                    }
+                )
+
+            dataset = SequenceDataset(
+                data_root=data_root,
+                metadata_dir=metadata_dir,
+                split="train",
+            )
+            item = dataset[0]
+            self.assertEqual(item["signal"].shape, (6, 16))
+            self.assertEqual(item["mask"].shape, (16,))
+            self.assertEqual(item["latent_mask"].shape, (4,))
+            self.assertEqual(int(item["mask"].sum()), 3)
+            np.testing.assert_array_equal(
+                item["latent_mask"], np.asarray([True, False, False, False])
+            )
+
+    def test_dataset_rejects_changed_source_file(self) -> None:
+        import csv
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data_root = root / "excel"
+            metadata_dir = root / "metadata"
+            subject_dir = data_root / "A"
+            subject_dir.mkdir(parents=True)
+            metadata_dir.mkdir(parents=True)
+            source = subject_dir / "一.xlsx"
+            pd.DataFrame(np.ones((3, 6))).to_excel(source, header=False, index=False)
+
+            (metadata_dir / "dataset_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "sequence": {"model_input_length": 16},
+                        "dataset": {"subject_ids": ["A"], "character_ids": ["一"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (metadata_dir / "normalization.json").write_text(
+                json.dumps(
+                    {
+                        "fit_split": "train",
+                        "mean": [0] * 6,
+                        "std": [1] * 6,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (metadata_dir / "sequence_lengths.csv").open(
+                "w", encoding="utf-8", newline=""
+            ) as handle:
+                writer = csv.DictWriter(
+                    handle,
+                    fieldnames=[
+                        "sample_id",
+                        "subject_id",
+                        "character_id",
+                        "file_path",
+                        "valid_length",
+                        "sha256",
+                        "split",
+                    ],
+                )
+                writer.writeheader()
+                writer.writerow(
+                    {
+                        "sample_id": "sample-1",
+                        "subject_id": "A",
+                        "character_id": "一",
+                        "file_path": "A/一.xlsx",
+                        "valid_length": 3,
+                        "sha256": "0" * 64,
+                        "split": "train",
+                    }
+                )
+
+            with self.assertRaises(DataPreparationError):
+                SequenceDataset(
+                    data_root=data_root,
+                    metadata_dir=metadata_dir,
+                    split="train",
+                )
 
 
 if __name__ == "__main__":
