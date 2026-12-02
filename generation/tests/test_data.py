@@ -16,6 +16,11 @@ from generation.data import (
     read_six_axis_record,
     split_pairs,
 )
+from generation.dataset import (
+    downsample_valid_mask,
+    fit_channel_normalizer,
+    normalize_and_pad,
+)
 
 
 class CharacterFilenameTests(unittest.TestCase):
@@ -130,6 +135,64 @@ class LengthModelTests(unittest.TestCase):
         self.assertEqual(padded_length(1001), 1008)
         with self.assertRaises(DataPreparationError):
             predict_length(model, "unknown", "山")
+
+
+
+
+class VariableLengthDatasetPrimitiveTests(unittest.TestCase):
+    def test_padding_maps_back_to_raw_zero_and_mask_tracks_valid_points(self) -> None:
+        mean = np.asarray([2, 4, 6, 8, 10, 12], dtype=np.float32)
+        std = np.asarray([2, 2, 2, 2, 2, 2], dtype=np.float32)
+        raw = np.asarray([[2, 4, 6, 8, 10, 12], [4, 6, 8, 10, 12, 14]], dtype=np.float32)
+
+        padded, mask = normalize_and_pad(
+            raw,
+            valid_length=2,
+            target_length=16,
+            mean=mean,
+            std=std,
+        )
+        self.assertEqual(padded.shape, (6, 16))
+        self.assertEqual(mask.shape, (16,))
+        self.assertEqual(int(mask.sum()), 2)
+        np.testing.assert_allclose(padded[:, 2:], np.full((6, 14), -1.0))
+        recovered_padding = padded[:, 2:] * std[:, None] + mean[:, None]
+        np.testing.assert_allclose(recovered_padding, np.zeros((6, 14)))
+
+    def test_latent_mask_marks_partial_valid_block(self) -> None:
+        mask = np.zeros(16, dtype=bool)
+        mask[:6] = True
+        latent = downsample_valid_mask(mask, factor=4)
+        np.testing.assert_array_equal(latent, np.asarray([True, True, False, False]))
+
+    def test_normalizer_uses_train_rows_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            train_path = root / "train.xlsx"
+            dev_path = root / "dev.xlsx"
+            pd.DataFrame(np.ones((4, 6), dtype=np.float32) * 3).to_excel(
+                train_path, header=False, index=False
+            )
+            pd.DataFrame(np.ones((4, 6), dtype=np.float32) * 300).to_excel(
+                dev_path, header=False, index=False
+            )
+            rows = [
+                {
+                    "file_path": "train.xlsx",
+                    "valid_length": 4,
+                    "split": "train",
+                },
+                {
+                    "file_path": "dev.xlsx",
+                    "valid_length": 4,
+                    "split": "dev",
+                },
+            ]
+            stats = fit_channel_normalizer(rows, root)
+            self.assertEqual(stats["fit_split"], "train")
+            self.assertEqual(stats["valid_point_count"], 4)
+            np.testing.assert_allclose(stats["mean"], np.full(6, 3.0))
+            np.testing.assert_allclose(stats["std"], np.ones(6))
 
 
 if __name__ == "__main__":
