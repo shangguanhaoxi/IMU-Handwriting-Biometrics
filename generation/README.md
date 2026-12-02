@@ -45,10 +45,14 @@ The parser follows the current OMC spreadsheet convention: XLSX uses the first
 six numeric columns as \`ax, ay, az, gx, gy, gz\`; legacy XLS uses separate
 accelerometer/gyroscope sheets and aligns them by timestamps. It deliberately
 does **not** apply gravity correction, resample, time-warp, or trim zero-valued
-rows. Zero-valued rows present in the source Excel are treated as observations,
-not inferred padding. The gravity convention must be resolved before model
-training because the current project metadata describes different provisional
-accelerometer conventions for different subjects.
+rows. XLSX row order and row count are preserved. Legacy XLS channels are
+timestamp-aligned, with gyroscope interpolation onto accelerometer timestamps
+only when the two sheets need alignment; the 100 Hz fallback is used only when
+legacy timestamps are absent and is not a model condition. Zero-valued rows
+present in the source Excel are treated as observations, not inferred padding.
+The gravity convention must be resolved before model training because the
+current project metadata describes different provisional accelerometer
+conventions for different subjects.
 
 The output directory is ignored by Git because it contains data-derived CSV
 metadata. The command writes:
@@ -81,9 +85,13 @@ Run the synthetic unit tests from the repository root:
 python -m unittest discover -s generation/tests -v
 ~~~
 
-This stage prepares metadata only. It does not train the VAE or Flow model,
-save participant-derived signal arrays, or establish that the generation
-model has passed an experiment.
+This stage prepares metadata and a Train-only normalizer. The accompanying
+`generation.dataset.SequenceDataset` reads only the requested split, applies
+the saved normalizer, right-pads to the manifest length, returns a valid-point
+mask and a latent mask, and can cache parsed arrays in RAM to avoid reparsing
+Excel files every epoch. It does not train the VAE or Flow model, save raw
+participant signal arrays, or establish that the generation model has passed
+an experiment.
 
 ## LRF-IMU upstream implementation
 
