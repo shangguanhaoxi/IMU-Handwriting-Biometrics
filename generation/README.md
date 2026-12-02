@@ -2,6 +2,17 @@
 
 This directory contains the generative-model research code. It is kept separate from the existing omc/ recognition implementation and verification/ experiments.
 
+## Project-specific handwriting generation plan
+
+Before implementing project-specific generation code, read
+[HANDWRITING_GENERATION_PLAN.md](HANDWRITING_GENERATION_PLAN.md). It defines the
+Subject–Character missing-pair generation objective, pair-level data split,
+variable-length zero-padding and masking, point-count statistics, conditional
+Flow Matching design, and evaluation boundaries.
+
+This plan is a research design document, not an implementation or a claim that
+the handwriting generation experiments have already passed.
+
 ## LRF-IMU upstream implementation
 
 The official public LRF-IMU repository is linked as a Git submodule:
