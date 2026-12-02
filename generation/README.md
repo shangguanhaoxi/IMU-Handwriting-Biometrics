@@ -96,36 +96,97 @@ Excel files every epoch. It does not train the VAE or Flow model, save raw
 participant signal arrays, or establish that the generation model has passed
 an experiment.
 
-## Stage 2: validate the original VAE reconstruction
+## Stage 2: joint VAE + Flow LoRA fine-tuning
 
-After Stage 1 has completed successfully, install the pinned upstream package
-from the initialized submodule and run the reconstruction diagnostic:
+The handwriting experiment does **not** train the VAE separately and then freeze
+it for Flow training. The VAE and Flow U-Net are adapted together in one
+optimization loop using LoRA.
+
+From the repository root, install the pinned upstream implementation and run
+the adapter/gradient tests:
 
 ~~~bash
 python -m pip install -e "generation/lrf_imu[training]"
-
-python -m generation.validate_vae \
-  --data-path ../excel \
-  --metadata-dir generation/data \
-  --vae-checkpoint generation/checkpoint-lrf/fold_01/vae.pt \
-  --checkpoint-manifest generation/checkpoint-lrf/fold_01/manifest.json \
-  --splits train dev \
-  --batch-size 8 \
-  --device auto
+python -m unittest discover -s generation/tests -v
 ~~~
 
-The validator checks the VAE checkpoint SHA-256 against its downloaded
-manifest, loads the original six-channel VAE with strict state-dict matching,
-and computes reconstruction errors only over valid (non-padding) points.
-It reports normalized MAE/RMSE and per-axis errors converted back to the
-original channel units. It evaluates Train and Dev, not Test, and writes only
-metadata to `generation/outputs/vae_pretrained_validation.json`.
+Then launch joint fine-tuning using the already prepared generation/data/
+directory and a matched six-channel VAE/Flow checkpoint pair from the same
+upstream fold:
 
-This is a diagnostic of whether the pretrained VAE can reconstruct the
-handwriting signal under the selected input normalization and sequence
-geometry. It does not fine-tune the VAE, validate Flow Matching, or establish
-that generated samples are useful. Review both Train and Dev errors before
-proceeding to VAE fine-tuning.
+~~~bash
+python -m generation.train_joint \
+  --data-path ../excel \
+  --metadata-dir generation/data \
+  --checkpoint-dir generation/checkpoint-lrf/fold_01 \
+  --output-dir generation/outputs/joint_lora \
+  --epochs 100 \
+  --patience 15 \
+  --batch-size 4 \
+  --lora-rank 4 \
+  --lora-alpha 8 \
+  --vae-lr 5e-5 \
+  --flow-lr 1e-4 \
+  --embedding-lr 3e-4 \
+  --device cuda
+~~~
+
+The default checkpoint directory must contain vae.pt, flow.pt, and
+manifest.json. The trainer verifies both checkpoint hashes against the
+manifest, then uses the upstream strict checkpoint loaders. It reads the
+existing sequence_lengths.csv, dataset_manifest.json, and
+normalization.json; it does not rescan or rewrite the prepared data.
+
+**Trainable parameters:**
+
+- VAE Encoder LoRA and Decoder LoRA;
+- Flow U-Net LoRA;
+- newly initialized Subject and Character embeddings.
+
+All original VAE and Flow backbone parameters remain frozen. LoRA is inserted
+into ungrouped Linear, Conv1d, and ConvTranspose1d modules. The upstream
+grouped/depthwise long-kernel convolutions remain frozen rather than receiving
+an inefficient per-channel low-rank factorization. The original four-class
+Activity embedding is not used for handwriting; its semantics are replaced
+by Subject + Character conditioning.
+
+**Joint gradient path:**
+
+~~~text
+                         ┌─ VAE decoder ─ reconstruction loss
+IMU ─ VAE encoder ─ z0 ──┤
+                         └─ Flow Matching loss ─ Flow U-Net
+                              ↑
+                    Subject + Character
+~~~
+
+The posterior mean z0 stays attached to the VAE encoder graph. Flow Matching
+loss therefore updates Flow LoRA and VAE Encoder LoRA in the same backward
+pass. The masked reconstruction + KL objective updates VAE Encoder and Decoder
+LoRA. Both objectives are combined into one weighted loss and one optimizer
+step; there is no standalone VAE fine-tuning stage.
+
+Point masks exclude padded time steps from reconstruction loss. The
+downsampled latent mask excludes padded latent positions from KL and Flow
+Matching losses. Train is used for gradient updates; Dev is used for early
+stopping and best-checkpoint selection; Test is not loaded by this trainer.
+
+The output directory contains:
+
+- best_joint_lora.pt: best Dev adapter-only checkpoint;
+- last_joint_lora.pt: final-epoch adapter-only checkpoint;
+- train_config.json: checkpoint identities, LoRA topology, split and loss configuration;
+- history.csv: train/Dev total, VAE, reconstruction, KL and Flow losses;
+- train_summary.json: best epoch and trainable parameter counts.
+
+The .pt adapter checkpoint contains only trainable LoRA/embedding tensors,
+optimizer state, and metadata. It does not duplicate the frozen pretrained
+backbone weights. Keep the matched original VAE/Flow checkpoints available
+when restoring adapters for sampling.
+
+validate_vae.py remains available as an optional, read-only reconstruction
+diagnostic. It is not a separate fine-tuning step and is not a prerequisite
+for the joint training command.
 
 ## LRF-IMU upstream implementation
 
