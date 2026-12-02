@@ -161,6 +161,15 @@ def compute_joint_losses(
     subject_ids = batch["subject_index"].to(device=device, dtype=torch.long)
     character_ids = batch["character_index"].to(device=device, dtype=torch.long)
 
+    if x.shape[-1] % 16 != 0:
+        raise ValueError("each batch time length must be divisible by 16")
+    if point_mask.shape != (x.shape[0], x.shape[-1]):
+        raise ValueError("point mask does not match the input signal")
+    if latent_mask.shape != (x.shape[0], x.shape[-1] // 4):
+        raise ValueError("latent mask does not match the VAE stride-4 geometry")
+    if torch.any(point_mask.sum(dim=1) <= 0):
+        raise ValueError("every sequence must contain at least one valid point")
+
     reconstruction, mu, logvar = model.forward_vae(x)
     if reconstruction.shape != x.shape:
         raise RuntimeError(
@@ -168,7 +177,11 @@ def compute_joint_losses(
                 tuple(reconstruction.shape), tuple(x.shape)
             )
         )
-    if mu.shape != logvar.shape or mu.shape[-1] != latent_mask.shape[-1]:
+    if (
+        mu.shape != logvar.shape
+        or mu.shape[1] != 48
+        or mu.shape[-1] != latent_mask.shape[-1]
+    ):
         raise RuntimeError(
             "VAE latent geometry {} does not match latent mask {}".format(
                 tuple(mu.shape), tuple(latent_mask.shape)
