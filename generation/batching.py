@@ -12,7 +12,6 @@ import math
 import random
 from typing import Any, Iterator, Sequence
 
-import numpy as np
 from torch.utils.data import Sampler, default_collate
 
 
