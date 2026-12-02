@@ -8,6 +8,10 @@ dataset/
 datasets/
 raw_data/
 
+# Generation-only local assets (never commit downloaded weights or raw metadata)
+/generation/checkpoint-lrf/
+/generation/checkpoints/
+
 # Features and experiment outputs
 cache/
 features/
