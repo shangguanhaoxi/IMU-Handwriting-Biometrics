@@ -272,7 +272,10 @@ def prepare(
             "channel_count": len(CHANNEL_NAMES),
             "source": "first six numeric columns of XLSX; timestamp-aligned sheets for legacy XLS",
             "gravity_correction": "not applied by this preparation step",
-            "resampling": "not applied",
+            "temporal_processing": (
+                "XLSX row order and numeric row count are preserved; legacy XLS gyro "
+                "is interpolated onto accelerometer timestamps only for channel alignment"
+            ),
             "sampling_rate_condition": False,
         },
         "sequence": {
