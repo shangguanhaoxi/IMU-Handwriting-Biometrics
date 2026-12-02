@@ -319,6 +319,8 @@ Mask 用于：
 
 不能让大量补零区域主导训练损失，否则模型可能通过输出大量零值获得较低的平均损失，却没有学到有效动作。
 
+此外，上游 Flow U-Net 使用沿时间维计算的 GroupNorm。仅在损失中 mask padding 并不能阻止 padding 位置影响 GroupNorm 统计量。联合训练器因此采用长度分桶（Length Bucketing），将有效长度相近的记录放入同一 batch，并将每个 batch 动态裁剪/补齐到该 batch 最大有效长度向上取整至16的倍数。这样可减少 padding 对归一化统计的影响，但不能保证完全消除；后续若发现长短序列差异仍显著，应评估 masked normalization 或更严格的长度分桶。
+
 ### 5.4 归一化与补零顺序
 
 建议采用以下处理顺序：
@@ -505,7 +507,7 @@ generation/
 数据准备和变长 Dataset 已完成，联合 LoRA 训练代码已提交。后续按以下顺序推进：
 
 1. **数据准备：** 已完成，AutoDL 的 generation/data/ 已由研究者准备；训练脚本直接读取现有元数据，不重复扫描 Excel。
-2. **联合 LoRA 训练：** 已实现 VAE + Flow 同步优化、Subject/Character Embedding、有效点/latent mask、Dev early stopping 和 adapter-only checkpoint 保存；尚待 AutoDL 单 batch 与完整训练验证。
+2. **联合 LoRA 训练：** 已实现 VAE + Flow 同步优化、Subject/Character Embedding、有效点/latent mask、长度分桶动态 padding、Dev early stopping 和 adapter-only checkpoint 保存；尚待 AutoDL 单 batch 与完整训练验证。
 3. **训练稳定性检查：** 检查 VAE reconstruction、KL、Flow Matching 各损失分量，以及 Flow loss 到 VAE Encoder LoRA 的梯度是否非零。
 4. **LoRA 选型：** 在固定 split 上比较 rank、学习率和 loss 权重；只用 Dev 选型，不用 Test 调参。
 5. **采样实现：** 从联合 LoRA checkpoint 恢复两个模型的 adapter，完成 Subject–Character 条件采样、反归一化和长度处理。
