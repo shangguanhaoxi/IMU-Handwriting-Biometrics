@@ -17,7 +17,7 @@ the handwriting generation experiments have already passed.
 
 The first project-specific implementation stage is the one-time metadata preparation
 pipeline. It is independent of the OMC training code and does not modify files under
-\`omc/\` or \`verification/\`.
+`omc/` or `verification/`.
 
 From the repository root on AutoDL:
 
@@ -34,18 +34,18 @@ python -m generation.prepare_data \
   --test-fraction 0.20
 ~~~
 
-The script discovers recordings under \`<data-path>/<subject>/\`, recognizes the
-50-character inventory in \`imu_split_config.json\`, reads the six signal columns,
+The script discovers recordings under `<data-path>/<subject>/`, recognizes the
+50-character inventory in `imu_split_config.json`, reads the six signal columns,
 and records the number of valid numeric rows in each Excel file. All trials
-belonging to the same \`(subject_id, character_id)\` pair are assigned to the same
+belonging to the same `(subject_id, character_id)` pair are assigned to the same
 split. The default split requires at least 20 Train pairs per subject and at
 least 3 Train subjects per character.
 
 The parser follows the current OMC spreadsheet convention: XLSX uses the first
-six numeric columns as \`ax, ay, az, gx, gy, gz\`; legacy XLS uses separate
+six numeric columns as `ax, ay, az, gx, gy, gz`; legacy XLS uses separate
 accelerometer/gyroscope sheets and aligns them by timestamps. It deliberately
-does **not** apply gravity correction, resample, time-warp, or trim zero-valued
-rows. XLSX row order and row count are preserved. Legacy XLS channels are
+does **not** apply gravity correction, resample XLSX sequences, time-warp, or
+trim zero-valued rows. XLSX row order and row count are preserved. Legacy XLS channels are
 timestamp-aligned, with gyroscope interpolation onto accelerometer timestamps
 only when the two sheets need alignment; the 100 Hz fallback is used only when
 legacy timestamps are absent and is not a model condition. Zero-valued rows
@@ -57,16 +57,19 @@ conventions for different subjects.
 The output directory is ignored by Git because it contains data-derived CSV
 metadata. The command writes:
 
-- \`sequence_lengths.csv\`: one row per source file, including pair, split,
+- `sequence_lengths.csv`: one row per source file, including pair, split,
   relative path, SHA-256, and effective point count;
-- \`sequence_length_summary.csv\`: overall, split-level, subject-level, and
+- `sequence_length_summary.csv`: overall, split-level, subject-level, and
   character-level length summaries;
-- \`generation_split.json\`: the complete deterministic pair assignment,
+- `generation_split.json`: the complete deterministic pair assignment,
   seed, split fractions, and Train coverage constraints;
-- \`length_model_train.json\`: a two-factor additive log-length baseline fitted
+- `length_model_train.json`: a two-factor additive log-length baseline fitted
   **only on Train**;
-- \`dataset_manifest.json\`: channel order, sequence geometry, and leakage metadata;
-- \`ignored_files.csv\`, \`skipped_records.csv\`, and \`prepare_report.json\`: QC records.
+- `normalization.json`: six-channel population mean/std fitted over valid
+  **Train points only**; padding is set to the normalized value corresponding
+  to raw physical zero;
+- `dataset_manifest.json`: channel order, sequence geometry, and leakage metadata;
+- `ignored_files.csv`, `skipped_records.csv`, and `prepare_report.json`: QC records.
 
 The unified input length is calculated from the longest valid sequence in the
 scanned dataset and rounded upward to a multiple of 16. This is required by the
@@ -76,8 +79,8 @@ by this preparation step.
 
 The first run refuses to overwrite existing metadata. If the source data or
 split settings are intentionally changed, review the existing outputs and then
-rerun with \`--overwrite\`. Parse failures stop preparation by default; inspect
-\`skipped_records.csv\` before explicitly opting into \`--allow-skipped\`.
+rerun with `--overwrite`. Parse failures stop preparation by default; inspect
+`skipped_records.csv` before explicitly opting into `--allow-skipped`.
 
 Run the synthetic unit tests from the repository root:
 
