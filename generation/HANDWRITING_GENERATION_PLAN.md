@@ -1,8 +1,8 @@
 # 六轴 IMU 手写动作生成：Subject–Character 组合泛化方案
 
-> **文档状态：研究者已审核；阶段一数据准备代码已提交，尚待 AutoDL 数据运行验证。**
+> **文档状态：研究者已审核；数据准备已完成；联合 VAE + Flow LoRA 训练代码已提交，尚待 AutoDL 运行验证。**
 >
-> 本文定义生成任务、数据协议、变长序列处理、条件设计、预训练模型迁移和评价边界。它是后续代码开发的依据，不代表 VAE/Flow 模型已经实现、训练或验证。
+> 本文定义生成任务、数据协议、变长序列处理、联合 LoRA 微调、条件设计和评价边界。代码已实现不等于模型已训练或实验已验证。
 >
 > **更新时间：** 2026-12-02  
 > **项目：** IMU-Handwriting-Biometrics  
@@ -214,16 +214,32 @@ G_\theta(z_s,z_c,\epsilon),
 
 原始四分类 Activity Label 不是汉字标签，不能直接映射成 Character ID。
 
-### 4.3 VAE 与 Flow Matching 的职责
+### 4.3 VAE 与 Flow Matching 的联合 LoRA 微调
 
-当前迁移路线以 LRF-IMU 的六通道预训练 VAE 和 Flow 模型作为候选初始化：
+本项目采用**联合微调**，不设置独立的 VAE 微调阶段：
 
-1. VAE 将六轴时序编码到 latent，并负责重构六轴信号；
-2. Flow Matching 在 latent 空间中学习从噪声到目标动作表示的条件输运；
-3. Subject Embedding 和 Character Embedding 作为 Flow 的组合条件；
-4. 采样后通过 VAE Decoder 还原六轴时序。
+1. 从同一 fold 的匹配六通道 checkpoint 加载预训练 VAE 和 Flow U-Net；
+2. 冻结两者全部原始参数，在 VAE Encoder/Decoder 与 Flow U-Net 的适当 Linear、Conv1d、ConvTranspose1d 层插入 LoRA；
+3. 新建 Subject Embedding 与 Character Embedding，替代上游四分类 Activity Conditioning；原 Activity Embedding 不参与手写任务；
+4. 每个 batch 同时计算 masked VAE reconstruction + KL loss 和 masked latent Flow Matching loss；
+5. 两项损失在同一次 backward/optimizer step 中联合更新 VAE LoRA、Flow LoRA 及两个条件 Embedding；
+6. Flow Matching 使用 VAE posterior mean 作为数据 latent，不得 detach 或置于 no_grad 环境，确保 Flow loss 能更新 VAE Encoder LoRA；
+7. VAE reconstruction loss 更新 Encoder 与 Decoder LoRA；Flow loss 更新 Flow LoRA，并通过 latent 路径更新 Encoder LoRA；
+8. Dev 组合用于联合目标的模型选择和 early stopping，Test 不参与训练或选模。
 
-优先验证 VAE 对当前手写 IMU 数据的重构能力，再进行 Flow 条件适配。不得仅凭 checkpoint 能成功加载就认定其已经适配手写动作。
+联合目标为：
+
+\[
+\mathcal L_{joint}
+=
+\lambda_{rec}\mathcal L_{VAE}
++
+\lambda_{FM}\mathcal L_{Flow},
+\]
+
+其中 VAE loss 由有效点区域的重构项与 latent 有效区域的 KL 项组成；Flow loss 只在有效 latent 时间位置计算。两个 loss 权重、LoRA rank、各参数组学习率必须写入配置和日志。
+
+上游 Flow 训练器显式冻结 VAE 并在 encode 路径使用 no-grad，因此不能直接复用其原始训练循环。本项目通过独立联合训练器复用上游模型结构和 checkpoint loader，同时保留上游 submodule 不变。
 
 ### 4.4 预训练模型迁移注意事项
 
@@ -236,13 +252,13 @@ G_\theta(z_s,z_c,\epsilon),
 - 不得未经验证就将当前数据固定为 256 点；
 - 必须检查 VAE Encoder/Decoder、latent 长度和 Flow U-Net 的实际输入输出几何；
 - 已核对当前 pinned upstream 实现：VAE 输入长度需为4的倍数；Flow U-Net 在 latent 时间轴上有两级 factor-2 下采样，因此 latent 长度需为4的倍数；组合后统一输入长度需为16的倍数；
-- 这只代表卷积结构的张量形状兼容，不代表在更长手写序列上的预训练分布迁移已经成功，仍需先做 VAE 重构验证；
+- 这只代表卷积结构的张量形状兼容，不代表在更长手写序列上的预训练分布迁移已经成功；应在联合微调的 Dev 指标和重构分量中检查迁移效果；
 - 若当前统一长度与预训练模型不兼容，需要设计明确的结构适配或其他迁移方案；
 - checkpoint manifest 记录的上游代码 commit（`de48a2e4dc5d1de16b2adc77ff75eec65ba5b21a`）与仓库 submodule 固定 commit（`ba333680db97a7bfeaf3e3540274b53dfb9d99c7`）中的 `models/vae.py` 和 `models/flow.py` 文件内容 SHA-256 对应的 Git blob SHA 相同，当前 VAE/Flow 主干定义一致；
 - 保留上游 submodule、checkpoint 和原始配置，不直接修改上游代码来掩盖适配问题；
 - 上游四分类条件模块需要替换或扩展为 Subject + Character 条件。
 
-预训练权重的具体 fold 选择、冻结/微调策略和结构适配方式，需在实际模型代码和重构实验中确定，不在本设计文档中假定已经解决。
+预训练权重必须来自同一 fold 的匹配 VAE/Flow pair。当前实现冻结原始主干参数并联合训练两部分 LoRA；LoRA rank、目标层、参数组学习率和联合损失权重仍需通过 Dev 结果选择。
 
 ---
 
@@ -471,9 +487,10 @@ generation/
 ├── prepare_data.py
 ├── data.py
 ├── dataset.py
-├── validate_vae.py
-├── model.py
-├── train.py
+├── validate_vae.py                 # 可选的预训练重构诊断
+├── lora.py
+├── joint_model.py
+├── train_joint.py
 ├── sample.py
 ├── evaluate.py
 └── tests/
@@ -485,16 +502,15 @@ generation/
 
 ## 9. 后续实现顺序
 
-本方案已审核。当前先完成数据准备与 Dataset 基础设施；后续按以下顺序继续开发：
+数据准备和变长 Dataset 已完成，联合 LoRA 训练代码已提交。后续按以下顺序推进：
 
-1. **数据检查与统计：** 已实现独立 Excel 读取、有效点数统计、源文件 SHA-256 检查和一次性元数据导出；尚待在 AutoDL 原始数据上运行。
-2. **组合级划分：** 已实现完整 Subject–Character pair 留出、Train 覆盖约束和固定随机种子；尚待检查实际数据是否满足默认 70/10/20 划分约束。
-3. **变长 Dataset：** 已实现 Train-only 六通道归一化、原始零值对应的标准化 padding、时间 mask 和 latent mask；尚待在 AutoDL 验证真实数据加载。
-4. **VAE 适配验证：** 检查统一长度与预训练 VAE 的输入/latent 几何兼容性，先验证真实手写序列重构。
-5. **Flow 条件适配：** 在不破坏上游实现的前提下，引入 Subject Embedding 与 Character Embedding。
-6. **小规模跑通：** 先用少量组合完成训练、采样、反归一化、长度截断和结果保存。
-7. **完整评价：** 生成 Dev/Test 缺失组合，报告信号质量、因素一致性、长度误差和记忆化检查。
-8. **下游实验：** 在生成质量可接受后，再测试生成数据是否改善身份验证。
+1. **数据准备：** 已完成，AutoDL 的 generation/data/ 已由研究者准备；训练脚本直接读取现有元数据，不重复扫描 Excel。
+2. **联合 LoRA 训练：** 已实现 VAE + Flow 同步优化、Subject/Character Embedding、有效点/latent mask、Dev early stopping 和 adapter-only checkpoint 保存；尚待 AutoDL 单 batch 与完整训练验证。
+3. **训练稳定性检查：** 检查 VAE reconstruction、KL、Flow Matching 各损失分量，以及 Flow loss 到 VAE Encoder LoRA 的梯度是否非零。
+4. **LoRA 选型：** 在固定 split 上比较 rank、学习率和 loss 权重；只用 Dev 选型，不用 Test 调参。
+5. **采样实现：** 从联合 LoRA checkpoint 恢复两个模型的 adapter，完成 Subject–Character 条件采样、反归一化和长度处理。
+6. **完整评价：** 生成 Dev/Test 缺失组合，报告信号质量、因素一致性、长度误差和记忆化检查。
+7. **下游实验：** 在生成质量可接受后，再测试生成数据是否改善身份验证。
 
 每一步都需要保存配置、随机种子、split 文件、checkpoint 标识和日志。不得在没有真实 AutoDL 运行结果的情况下宣称实验通过。
 
@@ -508,8 +524,8 @@ generation/
 2. 组合级划分最终采用 315/45/90 还是其他比例；
 3. 六轴原始数据是否需要统一重力处理，以及如何避免重复补偿；
 4. 长度估计采用双因素加性模型还是更简单的 Subject/Character 统计基线；
-5. 预训练 VAE 是冻结、部分微调还是完整微调；
-6. 预训练 Flow 的 Activity Conditioning 如何替换为双因素条件；
+5. LoRA rank、目标层集合、dropout 和 VAE/Flow/Embedding 参数组学习率；
+6. VAE reconstruction 与 Flow Matching 的联合损失权重及 KL 系数；
 7. 独立 Subject/Character Probe 的具体评价结构；
 8. 下游身份验证实验使用何种未污染的评价协议。
 
