@@ -731,6 +731,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 grad_clip=0.0,
                 validation_seed=args.seed + 100_000,
             )
+            if not all(np.isfinite(value) for value in train_metrics.values()):
+                raise FloatingPointError(
+                    "non-finite Train loss detected at epoch {}".format(epoch)
+                )
+            if not all(np.isfinite(value) for value in validation_metrics.values()):
+                raise FloatingPointError(
+                    "non-finite Dev loss detected at epoch {}".format(epoch)
+                )
 
             record: dict[str, Any] = {"epoch": epoch}
             for key, value in train_metrics.items():
