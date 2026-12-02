@@ -13,6 +13,17 @@ import numpy as np
 from .data import DataPreparationError, read_six_axis_record
 
 
+def _resolve_source_path(root: Path, relative_path: str) -> Path:
+    source_path = (root / relative_path).resolve()
+    try:
+        source_path.relative_to(root)
+    except ValueError as exc:
+        raise DataPreparationError(
+            "Sequence metadata path escapes the configured data root: {}".format(relative_path)
+        ) from exc
+    return source_path
+
+
 def fit_channel_normalizer(
     rows: Sequence[Mapping[str, Any]], data_root: str | Path
 ) -> dict[str, Any]:
@@ -33,7 +44,7 @@ def fit_channel_normalizer(
     total_records = 0
 
     for row in train_rows:
-        source_path = root / str(row["file_path"])
+        source_path = _resolve_source_path(root, str(row["file_path"]))
         expected_hash = str(row.get("sha256", ""))
         if expected_hash:
             actual_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
@@ -173,8 +184,14 @@ class SequenceDataset:
             raise DataPreparationError("Normalization statistics must be fitted on Train only")
         self.mean = np.asarray(self.normalizer["mean"], dtype=np.float32)
         self.std = np.asarray(self.normalizer["std"], dtype=np.float32)
-        if self.mean.shape != (6,) or self.std.shape != (6,):
-            raise DataPreparationError("Expected six-channel normalization statistics")
+        if (
+            self.mean.shape != (6,)
+            or self.std.shape != (6,)
+            or not np.isfinite(self.mean).all()
+            or not np.isfinite(self.std).all()
+            or np.any(self.std <= 0)
+        ):
+            raise DataPreparationError("Expected finite six-channel mean and positive std")
         if self.target_length % 16 != 0:
             raise DataPreparationError("Manifest model_input_length must be divisible by 16")
         self.subject_ids = list(self.manifest["dataset"]["subject_ids"])
@@ -208,7 +225,7 @@ class SequenceDataset:
 
     def _load_item(self, index: int) -> dict[str, Any]:
         row = self.rows[index]
-        source_path = self.data_root / row["file_path"]
+        source_path = _resolve_source_path(self.data_root, row["file_path"])
         expected_hash = str(row.get("sha256", ""))
         if expected_hash:
             actual_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
