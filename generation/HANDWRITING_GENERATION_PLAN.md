@@ -489,6 +489,7 @@ generation/
 ├── prepare_data.py
 ├── data.py
 ├── dataset.py
+├── batching.py                     # 长度分桶与 batch 动态 padding
 ├── validate_vae.py                 # 可选的预训练重构诊断
 ├── lora.py
 ├── joint_model.py
@@ -498,7 +499,7 @@ generation/
 └── tests/
 ~~~
 
-以上是目标结构示意，不表示这些代码或文件已经存在。原始 Excel、下载的 checkpoint、训练产物和生成样本不应提交到 GitHub；应保存在 AutoDL 的实验目录中，并按项目约定忽略大文件。
+以上是当前与后续目标结构示意。数据准备、Dataset、LoRA、联合模型和联合训练入口已实现；sample.py、evaluate.py 仍是后续开发项。原始 Excel、下载的 checkpoint、训练产物和生成样本不应提交到 GitHub；应保存在 AutoDL 的实验目录中，并按项目约定忽略大文件。
 
 ---
 
