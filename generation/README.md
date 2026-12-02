@@ -172,9 +172,20 @@ The checkpoint files are hosted separately from the GitHub source repository on 
 - Fold-specific matched pairs: checkpoints/six_channel/fold_XX/{vae.pt,flow.pt,manifest.json}
 - The model card lists folds 01, 02, 03, 05, 08, 09, 10, 11, 12, 13, 14, 16.
 
-Do not commit downloaded checkpoints or generated samples to this Git repository. Store them under an ignored experiment-output/checkpoint directory on AutoDL.
+Do not commit downloaded checkpoints or generated samples to this Git repository. The project ignores `generation/checkpoint-lrf/` so the downloaded weights, config, and manifest remain local to AutoDL.
 
-Example download of one matched six-channel fold pair (choose the fold deliberately; the fold IDs refer to REALDISP participants, not this handwriting dataset):
+The current project code expects this local layout:
+
+~~~text
+generation/checkpoint-lrf/
+├── six_channel_160_40.yaml
+└── fold_01/
+    ├── vae.pt
+    ├── flow.pt
+    └── manifest.json
+~~~
+
+To download the matched fold while preserving the Hugging Face repository paths, then arrange the files in the layout above:
 
 ~~~bash
 python -m pip install -U huggingface_hub
@@ -184,8 +195,16 @@ hf download Aminrezaei/LRF-IMU \
   checkpoints/six_channel/fold_01/manifest.json \
   checkpoints/six_channel/fold_01/vae.pt \
   checkpoints/six_channel/fold_01/flow.pt \
-  --local-dir generation/checkpoints/lrf_imu/six_channel_fold_01
+  --local-dir /tmp/lrf_imu_download
+
+mkdir -p generation/checkpoint-lrf/fold_01
+cp /tmp/lrf_imu_download/configs/six_channel_160_40.yaml \
+   generation/checkpoint-lrf/six_channel_160_40.yaml
+cp /tmp/lrf_imu_download/checkpoints/six_channel/fold_01/{manifest.json,vae.pt,flow.pt} \
+   generation/checkpoint-lrf/fold_01/
 ~~~
+
+Fold IDs refer to REALDISP participants, not this handwriting dataset. Keep the VAE, Flow, and manifest from the same fold together.
 
 ## Important transfer-learning constraints
 
