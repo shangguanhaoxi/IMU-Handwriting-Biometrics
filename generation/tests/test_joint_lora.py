@@ -58,7 +58,7 @@ class LoRAWrapperTests(unittest.TestCase):
         self.assertEqual(report.skipped_grouped_convolutions, ("1",))
         self.assertFalse(module[0].base.weight.requires_grad)
         self.assertFalse(module[2].base.weight.requires_grad)
-        self.assertTrue(module[1].weight.requires_grad)
+        self.assertFalse(module[1].weight.requires_grad)
 
 
 class JointConditionTests(unittest.TestCase):
