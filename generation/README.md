@@ -96,6 +96,37 @@ Excel files every epoch. It does not train the VAE or Flow model, save raw
 participant signal arrays, or establish that the generation model has passed
 an experiment.
 
+## Stage 2: validate the original VAE reconstruction
+
+After Stage 1 has completed successfully, install the pinned upstream package
+from the initialized submodule and run the reconstruction diagnostic:
+
+~~~bash
+python -m pip install -e "generation/lrf_imu[training]"
+
+python -m generation.validate_vae \
+  --data-path ../excel \
+  --metadata-dir generation/data \
+  --vae-checkpoint generation/checkpoint-lrf/fold_01/vae.pt \
+  --checkpoint-manifest generation/checkpoint-lrf/fold_01/manifest.json \
+  --splits train dev \
+  --batch-size 8 \
+  --device auto
+~~~
+
+The validator checks the VAE checkpoint SHA-256 against its downloaded
+manifest, loads the original six-channel VAE with strict state-dict matching,
+and computes reconstruction errors only over valid (non-padding) points.
+It reports normalized MAE/RMSE and per-axis errors converted back to the
+original channel units. It evaluates Train and Dev, not Test, and writes only
+metadata to `generation/outputs/vae_pretrained_validation.json`.
+
+This is a diagnostic of whether the pretrained VAE can reconstruct the
+handwriting signal under the selected input normalization and sequence
+geometry. It does not fine-tune the VAE, validate Flow Matching, or establish
+that generated samples are useful. Review both Train and Dev errors before
+proceeding to VAE fine-tuning.
+
 ## LRF-IMU upstream implementation
 
 The official public LRF-IMU repository is linked as a Git submodule:
