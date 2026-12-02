@@ -1,9 +1,10 @@
 """Data discovery, six-axis Excel reading, pair splitting, and length metadata.
 
-This module deliberately does not apply gravity correction, resampling, time
-warping, or signal normalization. It reads the six signal columns using the
-same spreadsheet conventions as the existing OMC data reader, while keeping
-generation-specific splitting and metadata independent of OMC training code.
+This module deliberately does not apply gravity correction, signal time warping,
+or signal normalization. XLSX row order and row count are preserved; legacy
+XLS may interpolate gyroscope values onto accelerometer timestamps only to
+align the two sheets. Generation-specific splitting and metadata remain
+independent of OMC training code.
 """
 
 from __future__ import annotations
