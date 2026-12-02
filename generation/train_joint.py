@@ -155,11 +155,20 @@ def compute_joint_losses(
 ) -> dict[str, torch.Tensor]:
     """Compute masked VAE + latent Flow Matching losses without detaching z0."""
     device = next(model.parameters()).device
-    x = batch["signal"].to(device=device, dtype=torch.float32)
-    point_mask = batch["mask"].to(device=device, dtype=torch.bool)
-    latent_mask = batch["latent_mask"].to(device=device, dtype=torch.bool)
-    subject_ids = batch["subject_index"].to(device=device, dtype=torch.long)
-    character_ids = batch["character_index"].to(device=device, dtype=torch.long)
+    # A DataLoader collates arrays into Tensors, but direct calls (including
+    # gradient tests) may supply NumPy arrays. Accept both without detaching
+    # an existing Tensor or changing the VAE/Flow gradient path.
+    x = torch.as_tensor(batch["signal"], device=device, dtype=torch.float32)
+    point_mask = torch.as_tensor(batch["mask"], device=device, dtype=torch.bool)
+    latent_mask = torch.as_tensor(
+        batch["latent_mask"], device=device, dtype=torch.bool
+    )
+    subject_ids = torch.as_tensor(
+        batch["subject_index"], device=device, dtype=torch.long
+    )
+    character_ids = torch.as_tensor(
+        batch["character_index"], device=device, dtype=torch.long
+    )
 
     if x.shape[-1] % 16 != 0:
         raise ValueError("each batch time length must be divisible by 16")
