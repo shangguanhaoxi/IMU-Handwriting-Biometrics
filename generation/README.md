@@ -10,8 +10,9 @@ Subject–Character missing-pair generation objective, pair-level data split,
 variable-length zero-padding and masking, point-count statistics, conditional
 Flow Matching design, and evaluation boundaries.
 
-This plan is a research design document, not an implementation or a claim that
-the handwriting generation experiments have already passed.
+The research plan records the scientific protocol. Project-specific data,
+LoRA, joint-model, and training entrypoints are implemented, but no handwriting
+generation training run has yet been executed or validated.
 
 ## Stage 1: prepare handwriting data and the pair-level split
 
@@ -122,7 +123,7 @@ python -m generation.train_joint \
   --output-dir generation/outputs/joint_lora \
   --epochs 100 \
   --patience 15 \
-  --batch-size 4 \
+  --batch-size 2 \
   --lora-rank 4 \
   --lora-alpha 8 \
   --vae-lr 5e-5 \
