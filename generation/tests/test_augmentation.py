@@ -212,5 +212,49 @@ class ActualModelSmoke(unittest.TestCase):
             )
 
 
+            # Reuse a separate all-pairs fixture to verify both diagnostic strata.
+            # No raw or saved synthetic Test file should be opened by either CLI.
+            from generation.diagnose_distribution import main as diagnose
+            from generation.probe_conditions import main as probes
+
+            saved_all = root / "all_pairs"
+            sample(options + ["--adapter", str(ck), "--checkpoint-dir", str(base),
+                             "--output-dir", str(saved_all), "--device", "cpu",
+                             "--steps", "1", "--samples-per-pair", "2", "--all-pairs"])
+            held = {(r["subject_id"], r["character_id"]) for r in rows if r["split"] == "test"}
+            for r in rows:
+                if r["split"] == "test":
+                    (dataset / r["file_path"]).unlink()
+            for r in read_json(saved_all / "samples.json"):
+                if (r["subject"], r["character"]) in held:
+                    (saved_all / r["path"]).unlink()
+            diagnostic_args = options + ["--samples-dir", str(saved_all), "--data-path", str(dataset)]
+            diagnose(diagnostic_args + ["--adapter", str(ck), "--checkpoint-dir", str(base),
+                                        "--output-dir", str(root / "distribution")])
+            distribution = read_json(root / "distribution" / "distribution_diagnostics.json")
+            self.assertFalse(distribution["test_included"])
+            self.assertEqual(set(distribution["by_generator_split"]), {"train", "dev"})
+            self.assertEqual(distribution["selection"]["discarded_not_loaded"], 18)
+            self.assertEqual(distribution["by_generator_split"]["dev"]["matched_pairs"], 9)
+            self.assertEqual(distribution["by_generator_split"]["dev"]["arms"]
+                             ["B_joint_lora_vae"]["pair_discrepancy"]["absolute_points_error"]["mean"], 0)
+            probes(diagnostic_args + ["--output-dir", str(root / "probes")])
+            condition = read_json(root / "probes" / "condition_probes.json")
+            self.assertFalse(condition["test_included"])
+            subject = condition["tasks"]["subject"]
+            self.assertEqual(subject["training_records"], 27)
+            self.assertEqual(subject["generator_split_results"]["dev"]["generated_draws"], 18)
+            self.assertEqual(subject["generator_split_results"]["dev"]["generated_equal_weight_pair"]
+                             ["phase_waveform"]["n"], 9)
+
+
+class OfflineEerTests(unittest.TestCase):
+    def test_perfect_and_tied_scores(self):
+        from generation.recompute_eer import eer
+        y = np.array([1, 1, 0, 0])
+        self.assertEqual(eer(y, np.array([3., 2., 1., 0.]))["eer_interpolated"], 0.)
+        self.assertEqual(eer(y, np.zeros(4))["eer_interpolated"], .5)
+
+
 if __name__ == "__main__":
     unittest.main()

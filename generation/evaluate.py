@@ -18,7 +18,7 @@ METADATA_NAMES = ("dataset_manifest.json", "generation_split.json", "normalizati
 
 
 def load_samples(out, protocol_path, split_path, metadata_dir, *,
-                 downstream=False, allow_exploratory=False):
+                 downstream=False, allow_exploratory=False, allowed_pairs=None):
     from omc.data import load_split_config
     from verification.protocol import load_protocol
 
@@ -92,6 +92,9 @@ def load_samples(out, protocol_path, split_path, metadata_dir, *,
             group = "val" if c in cfg["val_characters"] else (
                 "test" if c in cfg["test_characters"] else "not_in_config")
             rejected[f"character_{group}"] += 1
+            continue
+        if allowed_pairs is not None and (s, c) not in allowed_pairs:
+            rejected["diagnostic_pair_outside_scope"] += 1
             continue
         # The downstream verifier never opens discarded synthetic signal files.
         path = out / r["path"]
