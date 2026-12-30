@@ -1,12 +1,17 @@
 # IMU generation and verification augmentation
 
-The generator and OMC verifier remain separate. The default K=10 verification
-protocol allows synthetic outputs only for **A, F, lrx, sg, yl** and only for
-the 35 verification-training characters that the generator has learned. It
-prioritizes writer–character combinations absent from **generator** Train.
-Those combinations can already have real recordings in **verification** Train.
-No new writer, held-out character, or held-out writer is generated. A target
-real sequence or its length is never passed to the sampler.
+The generator and OMC verifier remain separate. Sampling defaults to **all nine
+known writers and all learned characters**, prioritizing writer–character
+combinations absent from **generator** Train. No target real sequence or target
+record's length enters the sampler. The optional --writers verification-train
+restricts a generation run to the verification training writer/character subset.
+
+For downstream augmentation, only generated data for **A, F, lrx, sg, yl**
+and verification-training characters enter OMC training under the default
+protocol. The verifier filters out all other generated entries using their
+manifest, without reading the excluded signal files. Discard counts are
+reported by writer and reason. All verification Dev/Test enrollment and queries
+use original real signals only.
 
 ## Important: exploration versus independent evaluation
 
@@ -14,7 +19,8 @@ The existing epoch-96 joint adapter was fitted/model-selected with data from
 all nine writers, including verification Dev/Test writers, and characters
 outside verification Train. Restricting the output writer labels does **not**
 undo that exposure. These commands require an explicit override for that
-adapter and mark the result exploratory. A strict study requires training,
+adapter in the downstream verifier and mark the result exploratory. Standalone
+sampling and signal quality evaluation do not require the override. A strict study requires training,
 development selection and all generator preprocessing inside verification
 Train, plus an appropriate fresh held-out verification cohort for a blind
 result. The strict guard is conservative: generator manifests also must not
@@ -31,16 +37,14 @@ output files local.
 OMP_NUM_THREADS=2 python -m unittest discover -s generation/tests -p 'test_augmentation.py' -v
 ~~~
 
-Smoke: up to five train-writer pairs, two noise draws per pair. Uses the existing
+Smoke: up to nine pairs (round-robin over writers), two noise draws per pair. Uses the existing
 same-fold VAE/Flow base weights and the joint epoch-96 best adapter by default.
 
 ~~~bash
 OUT=generation/outputs/verification_augmentation_smoke
 python -m generation.sample --output-dir "$OUT/samples" \
-  --limit-pairs 5 --samples-per-pair 2 --steps 10 --batch-size 4 --device cuda \
-  --allow-exploratory
-python -m generation.evaluate --samples-dir "$OUT/samples" \
-  --out "$OUT/quality.json" --allow-exploratory
+  --limit-pairs 9 --samples-per-pair 2 --steps 10 --batch-size 4 --device cuda
+python -m generation.evaluate --samples-dir "$OUT/samples" --out "$OUT/quality.json"
 ~~~
 
 Full exploratory comparison. Use a new output directory; existing outputs are
@@ -50,16 +54,16 @@ separate --help options for data, metadata, base weights, adapter and protocol.
 ~~~bash
 OUT=generation/outputs/verification_augmentation_full
 python -m generation.sample --output-dir "$OUT/samples" \
-  --samples-per-pair 5 --steps 10 --batch-size 4 --device cuda --allow-exploratory
-python -m generation.evaluate --samples-dir "$OUT/samples" \
-  --out "$OUT/quality.json" --allow-exploratory
+  --samples-per-pair 5 --steps 10 --batch-size 4 --device cuda
+python -m generation.evaluate --samples-dir "$OUT/samples" --out "$OUT/quality.json"
 python -m generation.verification_ab --samples-dir "$OUT/samples" \
   --output-dir "$OUT/verification" --synthetic-ratio 0.25 \
   --epochs 100 --batch-size 16 --seed 42 --device cuda --allow-exploratory
 ~~~
 
 For a pipeline-only downstream smoke, use the full sample directory or a smoke
-set with all five writers, a separate output directory and --epochs 1.
+set that retains eligible synthetic samples for all five verification-training
+writers after filtering, a separate output directory and --epochs 1.
 Do not interpret the one-epoch scores as results. A full test uses all available
 real Dev/Test records and must not be used to choose synthesis/training settings.
 
@@ -81,16 +85,18 @@ real Dev/Test records and must not be used to choose synthesis/training settings
   writer–character condition, resampled six-axis DTW, and exact repeats.
   Predicted length is fixed within a condition; this does not demonstrate
   duration diversity or recover a real repeat distribution from one recording.
-- **Distribution / manifold proxies:** equal-count matched-condition kNN
-  precision, recall, density and coverage, plus RBF MMD on normalized
-  time-domain, spectral, autocorrelation and cross-axis features. Only real
-  verification Train is used to standardize features; length is excluded from
-  manifold features and evaluated separately. DTW to the single canonical real
-  recording supplies a paired discrepancy diagnostic, not a required waveform
-  match. RMS, amplitude, spectral centroid, constants, zeros and valid length
-  statistics are reported separately.
+- **Distribution / manifold proxies:** overall and per-writer kNN precision,
+  recall, density, coverage, and RBF MMD on standardized time-domain, spectral,
+  autocorrelation and cross-axis features. Counts are balanced inside each writer
+  with one draw per generated condition, but character mixes may differ. Only
+  real generator Train data for the chosen scope are used as reference and for
+  standardization. Standalone evaluation does not read real generator Dev/Test.
+  Length is excluded from manifold features. Paired length/DTW is only available
+  for pairs observed in generator Train; it is normally unavailable in a
+  missing-pairs run. RMS, amplitudes, spectral centroid, constants, zeros and
+  lengths are reported separately.
 - **Memorization diagnostic:** feature-space nearest-neighbor distance to real
-  generator training examples within the verification training cohort,
+  generator training examples within the standalone writer/character scope,
   compared with the real leave-one-out distances, plus exact float32 matches.
   A low distance is not proof of memorization, and this does not cover the
   generator's out-of-cohort examples.

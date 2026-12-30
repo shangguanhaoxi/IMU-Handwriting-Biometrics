@@ -17,7 +17,8 @@ METADATA_NAMES = ("dataset_manifest.json", "generation_split.json", "normalizati
                   "length_model_train.json", "sequence_lengths.csv")
 
 
-def load_samples(out, protocol_path, split_path, metadata_dir, allow_exploratory):
+def load_samples(out, protocol_path, split_path, metadata_dir, *,
+                 downstream=False, allow_exploratory=False):
     from omc.data import load_split_config
     from verification.protocol import load_protocol
 
@@ -25,10 +26,23 @@ def load_samples(out, protocol_path, split_path, metadata_dir, allow_exploratory
     manifest, source, _, _ = metadata(metadata_dir)
     cfg = load_split_config(split_path)
     protocol = load_protocol(protocol_path, cfg["active_subjects"], cfg)
-    audit = scope(protocol, cfg["train_characters"], manifest, source, allow_exploratory)
+    audit = scope(protocol, cfg["train_characters"], manifest, source,
+                  allow_exploratory=(not downstream or allow_exploratory))
     run = read_json(out / "run.json")
-    if (run.get("schema_version") != 1 or run.get("status") != "completed"
-            or run.get("scope") != audit
+    seen = {(r["subject_id"], r["character_id"]) for r in source if r["split"] == "train"}
+    writer_scope = run.get("writer_scope")
+    if writer_scope == "all":
+        writers = {s for s, _ in seen}
+        characters = {c for _, c in seen}
+    elif writer_scope == "verification-train":
+        writers = set(protocol["train_subjects"])
+        characters = set(cfg["train_characters"]) & {c for _, c in seen}
+    else:
+        raise ValueError("Unknown sample writer scope; generate a new schema-2 run")
+    if (run.get("schema_version") != 2 or run.get("status") != "completed"
+            or run.get("downstream_scope") != audit
+            or run.get("allowed_writers") != sorted(writers)
+            or run.get("allowed_characters") != sorted(characters)
             or run.get("protocol_sha256") != sha(protocol_path)
             or run.get("split_config_sha256") != sha(split_path)
             or run.get("generator_metadata_sha256") != {
@@ -41,13 +55,11 @@ def load_samples(out, protocol_path, split_path, metadata_dir, allow_exploratory
     if len(records) != run["record_count"] or not records:
         raise ValueError("Missing samples")
     keys, ids, seeds = set(), set(), set()
-    seen = {(r["subject_id"], r["character_id"]) for r in source if r["split"] == "train"}
     for r in records:
         s, c, replica = r["subject"], r["character"], r["replicate"]
         rid = r["sample_id"]
         n, padded = r["valid_length"], r["padded_length"]
-        if (s not in protocol["train_subjects"] or c not in cfg["train_characters"]
-                or c not in {c0 for _, c0 in seen}
+        if (s not in writers or c not in characters
                 or not isinstance(replica, int) or replica < 0 or (s, c, replica) in keys
                 or rid in ids or r["seed"] in seeds or r["path"] != f"signals/{rid}.npy"
                 or "/" in rid or "\\" in rid or not rid.startswith("syn_")
@@ -60,20 +72,48 @@ def load_samples(out, protocol_path, split_path, metadata_dir, allow_exploratory
         keys.add((s, c, replica))
         ids.add(rid)
         seeds.add(r["seed"])
+    groups = Counter((r["subject"], r["character"]) for r in records)
+    if (len(groups) != run["pair_count"]
+            or set(groups.values()) != {run["samples_per_pair"]}
+            or any(r["replicate"] >= run["samples_per_pair"] for r in records)
+            or dict(Counter(r["subject"] for r in records)) != run["counts_by_writer"]):
+        raise ValueError("Incomplete or unequal replicate counts")
+
+    selected, rejected = [], Counter()
+    train_writers, train_chars = set(protocol["train_subjects"]), set(cfg["train_characters"])
+    for r in records:
+        s, c = r["subject"], r["character"]
+        if downstream and s not in train_writers:
+            group = "dev" if s in protocol["dev_subjects"] else (
+                "test" if s in protocol["test_subjects"] else "not_in_protocol")
+            rejected[f"writer_{group}"] += 1
+            continue
+        if downstream and c not in train_chars:
+            group = "val" if c in cfg["val_characters"] else (
+                "test" if c in cfg["test_characters"] else "not_in_config")
+            rejected[f"character_{group}"] += 1
+            continue
+        # The downstream verifier never opens discarded synthetic signal files.
         path = out / r["path"]
         if not path.resolve().is_relative_to(out.resolve()) or sha(path) != r["sha256"]:
             raise ValueError("Generated signal file outside run directory or corrupt")
         array = np.load(path, allow_pickle=False)
+        n, padded = r["valid_length"], r["padded_length"]
         if (array.shape != (padded, 6) or array.dtype != np.float32
                 or not np.isfinite(array).all() or np.any(array[n:] != 0)):
             raise ValueError("Generated signal has wrong shape/dtype, NaN/Inf or nonzero padding")
-        r["signal"] = array[:n]
-    groups = Counter((r["subject"], r["character"]) for r in records)
-    if (len(groups) != run["pair_count"]
-            or set(groups.values()) != {run["samples_per_pair"]}
-            or any(r["replicate"] >= run["samples_per_pair"] for r in records)):
-        raise ValueError("Incomplete or unequal replicate counts")
-    return records, run, protocol, cfg, source
+        selected.append({**r, "signal": array[:n]})
+    if not selected:
+        raise ValueError("No generated samples eligible for this analysis")
+    selection = {
+        "manifest_total": len(records), "loaded": len(selected),
+        "loaded_by_writer": dict(Counter(r["subject"] for r in selected)),
+        "discarded_not_loaded": len(records) - len(selected),
+        "discarded_by_reason_writer_first": dict(rejected),
+        "discarded_by_writer": dict(Counter(r["subject"] for r in records)
+                                    - Counter(r["subject"] for r in selected)),
+    }
+    return selected, run, protocol, cfg, source, selection
 
 
 def features(x):
@@ -132,7 +172,7 @@ def manifold(real, generated):
     """Equal-size feature manifold proxy: kNN PRDC and RBF MMD, not ground truth."""
     n = len(real)
     if n != len(generated) or n < 3:
-        return {"available": False, "reason": "requires >=3 matched real/synthetic conditions"}
+        return {"available": False, "reason": "requires >=3 real and synthetic signals per group"}
     k = min(5, n - 1)
     rr, gg, rg = cdist(real, real), cdist(generated, generated), cdist(real, generated)
     positive = rr[rr > 0]
@@ -180,10 +220,31 @@ def evaluate(records, real_records):
     train_nn = distances[:, core_idx].min(1)
     train_ref = rr.min(1) if len(core_idx) > 1 else []
     inds = {r["sample_id"]: i for i, r in enumerate(records)}
-    manifold_pairs = [(min(groups[key], key=lambda r: r["replicate"]), real_by_pair[key])
-                      for key in sorted(groups) if key in real_by_pair]
-    synth_matched = [inds[r["sample_id"]] for r, _ in manifold_pairs]
-    real_matched = [i for _, i in manifold_pairs]
+    # A missing generator-training combination generally has no matched Train
+    # recording. Compare equal real/synthetic counts per writer instead and
+    # disclose the unmatched character mix. No generator Dev/Test data are read.
+    real_by_writer, gen_by_writer = defaultdict(list), defaultdict(list)
+    for i, r in enumerate(real_records):
+        real_by_writer[r["subject"]].append(i)
+    for key in sorted(groups):
+        first = min(groups[key], key=lambda r: r["replicate"])
+        gen_by_writer[key[0]].append(inds[first["sample_id"]])
+    rng = np.random.default_rng(42)
+    real_matched, synth_matched, by_writer = [], [], {}
+    for writer in sorted(gen_by_writer):
+        rs, gs = real_by_writer[writer], gen_by_writer[writer]
+        n = min(len(rs), len(gs))
+        ri = rng.permutation(rs)[:n].astype(int).tolist()
+        gi = rng.permutation(gs)[:n].astype(int).tolist()
+        real_matched.extend(ri)
+        synth_matched.extend(gi)
+        by_writer[writer] = {
+            "real_train_records": len(rs), "generated_records": sum(
+                len(items) for key, items in groups.items() if key[0] == writer),
+            "generated_conditions": len(gs), "distribution": manifold(re[ri], sy[gi]),
+            "generator_train_nearest_neighbor_distance": summary(
+                [train_nn[i] for i, r in enumerate(records) if r["subject"] == writer]),
+        }
     pair_report, paired_dtw, length_errors = [], [], []
     for key, variants in sorted(groups.items()):
         ids = [inds[r["sample_id"]] for r in variants]
@@ -224,6 +285,7 @@ def evaluate(records, real_records):
                    "any_constant_channel_samples": sum(bool(np.any(np.ptp(r["signal"], axis=0) < 1e-8))
                                                        for r in records)},
         "distribution": manifold(re[real_matched], sy[synth_matched]),
+        "per_writer": by_writer,
         "nearest_neighbor": {
             "generated_to_real_generator_train": summary(train_nn),
             "leave_one_out_generator_train_to_train": summary(train_ref),
@@ -239,8 +301,9 @@ def evaluate(records, real_records):
         "dtw_to_one_real_record_per_condition": summary(paired_dtw),
         "limitations": [
             "PRDC and MMD are proxies in handcrafted standardized features, not a proof of a physical manifold.",
-            "Distribution uses one deterministic draw per matched condition for equal sample sizes.",
-            "References/scaling are real verification-train writers and train characters only.",
+            "Distribution takes one draw per condition and balances real/synthetic sample counts within each writer; character mixes may differ.",
+            "References/scaling use only real generator Train for the selected writer/character scope.",
+            "Paired length/DTW metrics are available only when the requested pair has a real generator Train record.",
             "Same-condition diversity cannot be validated against a repeat distribution with one real recording.",
             "Nearest-neighbor distances and exact matches diagnose, but do not certify absence of memorization.",
             "DTW resamples to 48 points and divides accumulated cost by 96. Raw signals are not resampled.",
@@ -256,17 +319,19 @@ def main(argv=None):
     p.add_argument("--protocol", default="verification/multitemplate_protocol.json", type=Path)
     p.add_argument("--split-config", default="imu_split_config.json", type=Path)
     p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--allow-exploratory", action="store_true")
+    p.add_argument("--allow-exploratory", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
     if a.out.exists():
         p.error("Use a new output file")
-    records, run, protocol, cfg, source = load_samples(
-        a.samples_dir, a.protocol, a.split_config, a.metadata_dir, a.allow_exploratory)
+    records, run, _, _, source, selection = load_samples(
+        a.samples_dir, a.protocol, a.split_config, a.metadata_dir)
     root = a.data_path.resolve()
+    writers = {r["subject"] for r in records}
+    allowed_chars = set(run["allowed_characters"])
     real = []
     for r in sorted(source, key=lambda row: row["file_path"]):
         subject, char = r["subject_id"], r["character_id"]
-        if subject not in protocol["train_subjects"] or char not in cfg["train_characters"]:
+        if r["split"] != "train" or subject not in writers or char not in allowed_chars:
             continue
         path = (root / r["file_path"]).resolve()
         if not path.is_relative_to(root) or sha(path) != r["sha256"]:
@@ -279,7 +344,9 @@ def main(argv=None):
         real.append({"signal": x, "subject": subject, "character": char,
                      "generator_train": r["split"] == "train"})
     result = evaluate(records, real)
-    result.update(scope=run["scope"], samples_manifest_sha256=run["samples_sha256"])
+    result.update(analysis="standalone_generation", reference_scope="real_generator_train_only",
+                  writer_scope=run["writer_scope"], sample_selection=selection,
+                  samples_manifest_sha256=run["samples_sha256"])
     a.out.parent.mkdir(exist_ok=True, parents=True)
     write_json(a.out, result)
     print(f"Saved quality and diversity metrics to {a.out}", flush=True)

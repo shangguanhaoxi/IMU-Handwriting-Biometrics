@@ -190,8 +190,10 @@ def main(argv=None):
     if (min(a.epochs, a.batch_size, a.sample_rate, a.lr, a.seq_len) <= 0
             or a.seed < 0 or a.min_length < 4 or not 0 < a.synthetic_ratio <= 1):
         p.error("Invalid training config or synthetic ratio (expected (0,1])")
-    generated, sample_run, protocol, cfg, _ = load_samples(
-        a.samples_dir, a.protocol, a.split_config, a.metadata_dir, a.allow_exploratory)
+    generated, sample_run, protocol, cfg, _, selection = load_samples(
+        a.samples_dir, a.protocol, a.split_config, a.metadata_dir,
+        downstream=True, allow_exploratory=a.allow_exploratory)
+    print(json.dumps({"synthetic_selection": selection}, ensure_ascii=False), flush=True)
     protocol["_train_characters"] = cfg["train_characters"]
     gravity = load_gravity_config(a.gravity_config)
     validate_gravity_subjects(gravity, cfg["active_subjects"])
@@ -207,7 +209,8 @@ def main(argv=None):
     output = a.output_dir
     output.mkdir(parents=True)
     fit_cfg = {k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()}
-    write_json(output / "run_config.json", {"args": fit_cfg, "scope": sample_run["scope"],
+    write_json(output / "run_config.json", {"args": fit_cfg, "scope": sample_run["downstream_scope"],
+               "synthetic_selection": selection,
                "gravity_config_sha256": sha(a.gravity_config), "protocol_sha256": sha(a.protocol),
                "split_config_sha256": sha(a.split_config),
                "samples_manifest_sha256": sample_run["samples_sha256"],
@@ -229,7 +232,8 @@ def main(argv=None):
     summary = {
         "primary": "test EER; TAR and achieved FAR at each model's real-Dev-calibrated threshold",
         "target_dev_far": protocol["target_dev_far"], "method": a.method,
-        "scope": sample_run["scope"], "arms": report, "delta_augmented_minus_baseline": changes,
+        "scope": sample_run["downstream_scope"], "synthetic_selection": selection,
+        "dev_test_enrollment_and_queries": "real_only", "arms": report, "delta_augmented_minus_baseline": changes,
         "test_trial_identity_sha256": hashlib.sha256(json.dumps(
             [{k: r[k] for k in ("owner", "query_subject", "character", "path", "genuine")} for r in pairs],
             ensure_ascii=False).encode()).hexdigest(),
@@ -246,7 +250,7 @@ def main(argv=None):
         ],
     }
     write_json(output / "verification_comparison.json", summary)
-    print(f"Saved comparison to {output}; exploratory={sample_run['scope']['exploratory']}", flush=True)
+    print(f"Saved comparison to {output}; exploratory={sample_run['downstream_scope']['exploratory']}", flush=True)
 
 
 if __name__ == "__main__":

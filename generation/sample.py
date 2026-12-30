@@ -1,4 +1,4 @@
-"""Generate raw six-axis IMU only for identity-verification training conditions."""
+"""Generate raw six-axis IMU for all learned writers by default."""
 from __future__ import annotations
 
 import argparse
@@ -31,7 +31,9 @@ def main(argv=None):
     p.add_argument("--limit-pairs", type=int)
     p.add_argument("--all-pairs", action="store_true", help="also generate pairs seen during generator training")
     p.add_argument("--device", default="auto")
-    p.add_argument("--allow-exploratory", action="store_true")
+    p.add_argument("--writers", choices=("all", "verification-train"), default="all",
+                   help="all learned writers/characters (default), or verification train subset")
+    p.add_argument("--allow-exploratory", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
     if min(a.steps, a.samples_per_pair, a.batch_size) < 1 or a.seed < 0:
         p.error("steps, samples-per-pair, batch-size must be positive; seed must be nonnegative")
@@ -40,10 +42,18 @@ def main(argv=None):
     cfg = load_split_config(a.split_config)
     protocol = load_protocol(a.protocol, cfg["active_subjects"], cfg)
     manifest, rows, norm, length_model = metadata(a.metadata_dir)
-    provenance = scope(protocol, cfg["train_characters"], manifest, rows, a.allow_exploratory)
-    pairs = candidates(protocol, cfg["train_characters"], rows, a.all_pairs, a.limit_pairs)
+    # Sampling/standalone quality are independent of the verification experiment.
+    # The downstream CLI reapplies the fail-closed provenance check independently.
+    provenance = scope(protocol, cfg["train_characters"], manifest, rows, True)
+    known_s = {r["subject_id"] for r in rows if r["split"] == "train"}
+    known_c = {r["character_id"] for r in rows if r["split"] == "train"}
+    writers = sorted(known_s if a.writers == "all" else set(protocol["train_subjects"]))
+    characters = sorted(known_c if a.writers == "all" else set(cfg["train_characters"]) & known_c)
+    pairs = candidates(writers, characters, rows, a.all_pairs, a.limit_pairs)
+    if len({s for s, _ in pairs}) != len(writers) and a.limit_pairs is None:
+        raise ValueError("No eligible pairs for some writers; inspect metadata or use --all-pairs")
     if provenance["exploratory"]:
-        print("EXPLORATORY ONLY: upstream generator metadata overlaps held-out writers/characters.",
+        print("Standalone generation; downstream comparison with this generator is exploratory.",
               flush=True)
     device = get_device(a.device)
     adapter = load_adapter(a.adapter)
@@ -74,7 +84,8 @@ def main(argv=None):
         "dataset_manifest.json", "generation_split.json", "normalization.json",
         "length_model_train.json", "sequence_lengths.csv")}
     run = {
-        "schema_version": 1, "status": "in_progress", "scope": provenance,
+        "schema_version": 2, "status": "in_progress", "downstream_scope": provenance,
+        "writer_scope": a.writers, "allowed_writers": writers, "allowed_characters": characters,
         "adapter_sha256": sha(a.adapter), "adapter_epoch": adapter["epoch"],
         "base_checkpoint": {k: v for k, v in base.items() if not k.endswith("_path")},
         "generator_metadata_sha256": hashes, "protocol_sha256": sha(a.protocol),

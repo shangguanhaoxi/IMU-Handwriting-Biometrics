@@ -23,7 +23,7 @@ class GuardAndMetricTests(unittest.TestCase):
         audit = scope(protocol, ["一", "山"], manifest, rows, True)
         self.assertTrue(audit["exploratory"])
         self.assertEqual(audit["generator_manifest_extra_writers"], ["D"])
-        self.assertEqual(candidates(protocol, ["一", "山"], rows), [("A", "山"), ("B", "一")])
+        self.assertEqual(candidates(protocol["train_subjects"], ["一", "山"], rows), [("A", "山"), ("B", "一")])
         self.assertNotEqual(sample_seed(42, "A", "山", 0), sample_seed(42, "A", "山", 1))
 
     def test_manifold_identity(self):
@@ -102,15 +102,15 @@ class ActualModelSmoke(unittest.TestCase):
             dataset, metadata, base = (root / k for k in ("raw", "metadata", "base"))
             for d in (dataset, metadata, base):
                 d.mkdir()
-            writers = list("ABCDEF")
+            writers = list("ABCDEFGHI")
             chars = ["一", "人", "山", "小", "日"]
             cfg = root / "split.json"
             proto = root / "protocol.json"
             gravity = root / "gravity.json"
             write_json(cfg, {"active_subjects": writers, "train_characters": chars[:3],
                              "val_characters": chars[3:4], "test_characters": chars[4:]})
-            write_json(proto, {"train_subjects": writers[:2], "dev_subjects": writers[2:4],
-                               "test_subjects": writers[4:], "enrollment_characters": chars[:1],
+            write_json(proto, {"train_subjects": writers[:5], "dev_subjects": writers[5:7],
+                               "test_subjects": writers[7:], "enrollment_characters": chars[:1],
                                "unseen_test_characters": chars[4:],
                                "query_policy": "all_characters_not_enrolled", "target_dev_far": .05})
             write_json(gravity, {"linear_acceleration_subjects": writers,
@@ -126,9 +126,11 @@ class ActualModelSmoke(unittest.TestCase):
                     target = folder / (char + ".xlsx")
                     x = rng.normal(loc=i*.1, scale=.8+j*.05, size=(n, 6))
                     pd.DataFrame(x).to_excel(target, header=False, index=False, engine="openpyxl")
-                    mod = (i+j) % 5
+                    leave_train_char_out = j == i % 3
+                    leave_held_char_out = j == 3 + i % 2
                     rows.append({"subject_id": writer, "character_id": char,
-                                 "split": "test" if mod == 0 else "dev" if mod == 1 else "train",
+                                 "split": "dev" if leave_train_char_out else
+                                          "test" if leave_held_char_out else "train",
                                  "valid_length": n, "sha256": sha(target),
                                  "file_path": target.relative_to(dataset).as_posix()})
             with (metadata / "sequence_lengths.csv").open("w", encoding="utf-8", newline="") as f:
@@ -174,28 +176,40 @@ class ActualModelSmoke(unittest.TestCase):
             sample_args = options + ["--adapter", str(ck), "--checkpoint-dir", str(base),
                                      "--output-dir", str(samples), "--device", "cpu",
                                      "--steps", "2", "--samples-per-pair", "2"]
-            with self.assertRaises(ValueError):
-                sample(sample_args)
-            sample(sample_args + ["--allow-exploratory"])
+            sample(sample_args)
             run = read_json(samples / "run.json")
-            self.assertTrue(run["scope"]["exploratory"])
-            self.assertEqual(run["record_count"], 6)
-            self.assertEqual(set(run["counts_by_writer"]), {"A", "B"})
-            eval_args = options + ["--allow-exploratory", "--samples-dir", str(samples),
-                                   "--data-path", str(dataset)]
+            self.assertTrue(run["downstream_scope"]["exploratory"])
+            self.assertEqual(run["record_count"], 36)
+            self.assertEqual(set(run["counts_by_writer"]), set(writers))
+            eval_args = options + ["--samples-dir", str(samples), "--data-path", str(dataset)]
             quality(eval_args + ["--out", str(root / "quality.json")])
             report = read_json(root / "quality.json")
-            self.assertEqual(report["diversity"]["conditions_with_multiple_draws"], 3)
-            self.assertEqual(report["real_reference_n"], 6)
+            self.assertEqual(report["diversity"]["conditions_with_multiple_draws"], 18)
+            self.assertEqual(report["real_reference_n"], 27)
+            self.assertEqual(set(report["per_writer"]), set(writers))
             self.assertTrue(report["distribution"]["available"])
-            compare(eval_args + ["--gravity-config", str(gravity), "--device", "cpu",
+            # Remove excluded signals to prove that the downstream CLI never reads them.
+            for r in read_json(samples / "samples.json"):
+                if r["subject"] not in writers[:5] or r["character"] not in chars[:3]:
+                    (samples / r["path"]).unlink()
+            with self.assertRaises(ValueError):
+                compare(eval_args + ["--output-dir", str(root / "blocked"), "--epochs", "1"])
+            compare(eval_args + ["--allow-exploratory", "--gravity-config", str(gravity), "--device", "cpu",
                                  "--output-dir", str(root / "ab"), "--epochs", "1",
                                  "--seq-len", "16", "--dim", "8", "--heads", "2", "--depth", "1",
                                  "--embed-dim", "8", "--batch-size", "2"])
             result = read_json(root / "ab" / "verification_comparison.json")
             self.assertEqual(set(result["arms"]), {"real_only", "real_plus_synthetic"})
-            self.assertEqual(result["training"]["real_records_per_epoch_both"], 6)
-            self.assertEqual(result["training"]["optimizer_updates_per_epoch_both"], 3)
+            self.assertEqual(result["training"]["real_records_per_epoch_both"], 15)
+            self.assertEqual(result["training"]["optimizer_updates_per_epoch_both"], 8)
+            self.assertEqual(result["dev_test_enrollment_and_queries"], "real_only")
+            self.assertEqual(result["synthetic_selection"]["loaded"], 10)
+            self.assertEqual(result["synthetic_selection"]["discarded_not_loaded"], 26)
+            self.assertEqual(set(result["synthetic_selection"]["loaded_by_writer"]), set(writers[:5]))
+            self.assertEqual(
+                result["synthetic_selection"]["discarded_by_reason_writer_first"],
+                {"writer_dev": 8, "writer_test": 8, "character_val": 6, "character_test": 4},
+            )
 
 
 if __name__ == "__main__":

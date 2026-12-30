@@ -94,14 +94,14 @@ def scope(protocol, train_chars, manifest, rows, allow_exploratory=False):
     }
 
 
-def candidates(protocol, train_chars, rows, all_pairs=False, limit=None):
+def candidates(writers, characters, rows, all_pairs=False, limit=None):
     train = {(r["subject_id"], r["character_id"]) for r in rows if r["split"] == "train"}
     seen_s = {s for s, _ in train}
     seen_c = {c for _, c in train}
-    writers = sorted(set(protocol["train_subjects"]))
+    writers = sorted(set(writers))
     if not set(writers) <= seen_s:
-        raise ValueError("Some verification training writers have no generator training records")
-    allowed_chars = sorted(set(train_chars) & seen_c)
+        raise ValueError("Some requested writers have no generator training records")
+    allowed_chars = sorted(set(characters) & seen_c)
     pairs = {s: [(s, c) for c in allowed_chars if all_pairs or (s, c) not in train]
              for s in writers}
     # Round robin lets a small smoke cover multiple writers, not only the first.
