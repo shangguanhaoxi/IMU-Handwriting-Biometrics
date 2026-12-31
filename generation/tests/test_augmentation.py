@@ -56,6 +56,26 @@ class GuardAndMetricTests(unittest.TestCase):
         np.testing.assert_allclose(output[0, :17], expected.numpy(), atol=1e-6)
         np.testing.assert_array_equal(output[0, 17:], 0)
 
+    def test_heun_integral_latent_and_mask(self):
+        class Fake:
+            vae = None
+            def __init__(self):
+                self.vae = self
+                self.times = []
+            def decode(self, z):
+                return z[:, :6].repeat_interleave(4, -1)
+            def forward_flow(self, z, t, subject, char):
+                self.times.extend(t.tolist())
+                return torch.ones_like(z) * t[:, None, None]
+        f = Fake()
+        _, z = reverse_batch(f, [0], [0], [17], [42], 2,
+                             {"mean":[0]*6, "std":[1]*6}, "cpu",
+                             method="heun", return_latent=True)
+        self.assertEqual(f.times, [1., .5, .5, 0.])
+        original = torch.randn((48,8), generator=torch.Generator().manual_seed(42)).numpy()
+        np.testing.assert_allclose(z[0,:,:5], original[:,:5]-.5, atol=1e-6)
+        np.testing.assert_array_equal(z[0,:,5:], 0)
+
     def test_same_training_batch_order_and_updates(self):
         train = [{"identity": torch.tensor(i)} for i in range(10)]
         # Only the synthetic branch needs tensor keys used by the augmented loader.
@@ -246,6 +266,43 @@ class ActualModelSmoke(unittest.TestCase):
             self.assertEqual(subject["generator_split_results"]["dev"]["generated_draws"], 18)
             self.assertEqual(subject["generator_split_results"]["dev"]["generated_equal_weight_pair"]
                              ["phase_waveform"]["n"], 9)
+            from generation.diagnose_flow import main as flow_diagnostics
+            flow_args = ["--metadata-dir", str(metadata), "--data-path", str(dataset),
+                         "--adapter", str(ck), "--checkpoint-dir", str(base), "--device", "cpu",
+                         "--limit-pairs", "3", "--batch-size", "2"]
+            flow_diagnostics(["sampling"] + flow_args + ["--output-dir", str(root / "solver")])
+            report = read_json(root / "solver" / "report.json")
+            self.assertEqual(report["planned_samples"], 36)
+            self.assertEqual(set(report["results"]["dev"]), {"true", "predicted"})
+            self.assertEqual(len(report["results"]["dev"]["true"]), 6)
+            self.assertEqual(report["results"]["dev"]["true"]["heun:40"]["model_evaluations_per_sample"], 80)
+            self.assertTrue((root / "solver" / "solver_pairs.csv").exists())
+            entries = read_json(root / "solver" / "samples.json")
+            self.assertEqual(len(entries), 36)
+            for r in entries:
+                with np.load(root / "solver" / r["path"], allow_pickle=False) as z:
+                    self.assertEqual(z["latent"].shape, (48, (r["length"]+3)//4))
+                    self.assertEqual(z["signal"].shape, (r["length"], 6))
+                    self.assertTrue(np.isfinite(z["latent"]).all())
+            flow_diagnostics(["control"] + flow_args + ["--method", "heun:2", "--draws", "2",
+                             "--output-dir", str(root / "control")])
+            report = read_json(root / "control" / "report.json")
+            self.assertEqual(report["planned_samples"], 24)
+            groups = {}
+            for r in read_json(root / "control" / "samples.json"):
+                groups.setdefault((tuple(r["anchor"]), r["draw"]), {})[r["variant"]] = r
+            for anchor, group in groups.items():
+                b = group["base"]
+                self.assertEqual(group["subject"]["seed"], b["seed"])
+                self.assertEqual(group["character"]["seed"], b["seed"])
+                self.assertNotEqual(group["noise"]["seed"], b["seed"])
+                self.assertNotEqual(group["subject"]["key"][0], b["key"][0])
+                self.assertEqual(group["subject"]["key"][1], b["key"][1])
+                self.assertEqual(group["character"]["key"][0], b["key"][0])
+                self.assertNotEqual(group["character"]["key"][1], b["key"][1])
+                self.assertTrue(all(r["length"] == b["length"] for r in group.values()))
+                self.assertTrue(all(tuple(r["key"]) not in held for r in group.values()))
+
 
 
 class OfflineEerTests(unittest.TestCase):

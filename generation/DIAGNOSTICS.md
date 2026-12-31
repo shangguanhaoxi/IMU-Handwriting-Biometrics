@@ -95,3 +95,72 @@ python -m generation.recompute_eer \
   --paired-trials PATH_TO_EXISTING_VERIFICATION/paired_test_trials.csv \
   --out "$O/eer_recomputed.json"
 ~~~
+
+## 3. Reverse Flow integration and latent distribution
+
+No weight updates. The existing adapter and both base checkpoints are restored
+with SHA-256 identity checks. By default, all real generator Dev pairs (45 in
+the original metadata) are anchors; real Train is the only source for fitting
+the probes and distribution reference. Test recording files are never opened.
+This remains an exploratory study of the existing nine-writer generator, not a
+strict writer-disjoint verification comparison.
+
+Run first on three anchors with all six solver settings:
+
+```bash
+python -u -m generation.diagnose_flow sampling --device cuda \
+  --batch-size 4 --limit-pairs 3 --output-dir generation/outputs/flow3_smoke
+```
+
+Then full Dev, with one fixed draw per pair per length mode:
+
+```bash
+python -u -m generation.diagnose_flow sampling --device cuda \
+  --batch-size 4 --output-dir generation/outputs/flow3_dev
+```
+
+Euler 10/20/40/80 and Heun 20/40 steps are compared. Heun has twice as many
+velocity evaluations per step. For each anchor, length policy and draw, all
+settings get the same initial noise. Ground-truth lengths and Train-model
+predicted lengths are reported separately; seeds are shared, but different
+tensor geometries do not imply elementwise matched noise. The optional
+`--split train` or `--split both` adds in-sample anchors, and `--draws N`
+increases stochastic replicates. Runtime may be substantially longer than
+the original Euler-10 generation; adjust batch size to GPU memory.
+
+Read `report.json`, `solver_pairs.csv`, `samples.json`, and per-sample
+`samples/*.npz` (valid raw six-axis signal and masked final latent before
+decoding). `real_latents/` contains real VAE posterior means and an index.
+Reports include latent RMS, temporal SD, per-channel statistics, matched
+real-latent RMSE for equal lengths only, waveform/spectral features, MMD/PRDC,
+DTW, train-only condition probes and batched runtime. Solver paired differences
+use the largest-step setting (prefer Heun on ties) as a numerical reference,
+not truth. Probe gates must be interpreted against real Dev accuracy.
+
+## 4. Matched-noise condition sensitivity
+
+```bash
+python -u -m generation.diagnose_flow control --device cuda \
+  --batch-size 4 --limit-pairs 3 --draws 2 \
+  --output-dir generation/outputs/flow4_smoke
+python -u -m generation.diagnose_flow control --device cuda \
+  --batch-size 4 --draws 3 --output-dir generation/outputs/flow4_dev
+```
+
+For each anchor and draw, compare the baseline with three single-variable
+interventions: change writer, change character, change noise. Writer/character
+alternatives are seeded, feature-blind choices among non-Test combinations.
+All four runs hold the anchor's true length fixed (`--length-mode predicted`
+instead fixes the anchor's predicted length), and the first two interventions
+reuse the exact noise. `--method euler:10` is the default; choose a solver
+after examining experiment 3 on Dev. Three draws give three independently
+selected intervention sets per eligible anchor. Missing eligible alternatives
+are reported, not silently replaced with Test combinations.
+
+Read `report.json` and `intervention_pairs.csv` for paired latent and
+normalized waveform RMSE/DTW, prediction change, target probability change
+(relative to the same target class in the baseline), prediction accuracy and
+non-target condition preservation. Signals and final valid latents are saved.
+Large distances alone do not prove useful control; the character Probe must
+first pass its real Dev gate. These tests do not retrain the identity verifier
+and do not report nine-class accuracy as the final door-access metric.

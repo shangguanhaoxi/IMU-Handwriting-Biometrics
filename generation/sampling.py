@@ -172,11 +172,13 @@ def restore(adapter, metadata_dir, checkpoint_dir, device, state=None):
 
 
 def reverse_batch(model, subjects, characters, lengths, seeds, steps, norm, device,
-                  latent_channels=48):
-    """Unnormalized [T,6] per record. Batch members must share padded geometry."""
+                  latent_channels=48, *, method="euler", return_latent=False):
+    """Reverse time integration; optionally return masked final latent before decoding."""
     import torch
 
     n = len(lengths)
+    if method not in {"euler", "heun"}:
+        raise ValueError("Unknown integration method")
     if not n or not n == len(subjects) == len(characters) == len(seeds) or steps < 1:
         raise ValueError("Expected aligned batch metadata and positive steps")
     shapes = {(int(length) + 15) // 16 * 16 for length in lengths}
@@ -204,7 +206,17 @@ def reverse_batch(model, subjects, characters, lengths, seeds, steps, norm, devi
             velocity = model.forward_flow(z, t, subject, char)
             if velocity.shape != z.shape:
                 raise RuntimeError("Flow velocity shape mismatch")
-            z = (z - velocity / steps).masked_fill(~mask, 0)
+            predicted = (z - velocity / steps).masked_fill(~mask, 0)
+            if method == "heun":
+                next_t = torch.full((n,), max(0., 1.0 - (step + 1) / steps), device=device)
+                next_velocity = model.forward_flow(predicted, next_t, subject, char)
+                if next_velocity.shape != z.shape:
+                    raise RuntimeError("Flow velocity shape mismatch")
+                z = (z - (velocity + next_velocity) / (2 * steps)).masked_fill(~mask, 0)
+            else:
+                z = predicted
+        if not torch.isfinite(z).all():
+            raise FloatingPointError("Generated latent contains NaN or infinity")
         decoded = model.vae.decode(z)
         if decoded.shape != (n, 6, time):
             raise RuntimeError(f"Unexpected VAE decode geometry {tuple(decoded.shape)}")
@@ -213,4 +225,4 @@ def reverse_batch(model, subjects, characters, lengths, seeds, steps, norm, devi
         raise FloatingPointError("Generated samples contain NaN or infinity")
     for x, length in zip(values, lengths):
         x[length:] = 0
-    return values
+    return (values, z.float().cpu().numpy()) if return_latent else values
